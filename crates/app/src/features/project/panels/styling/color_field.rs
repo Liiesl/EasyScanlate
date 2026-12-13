@@ -68,6 +68,13 @@
 //! inside the window exactly like iced's
 //! `lens_backdrop_rect`.
 //!
+//! Iced parity (SP-12): the popover keeps iced's top-level
+//! `[Color | Gradient | Library]` tabs, so the shared library
+//! and recents render on their own page instead of expanding
+//! under every editor, and the 300px column caps at iced's
+//! 700px dialog height (or the current window) with an inner
+//! scroll instead of clipping against the window/dock.
+//!
 //! Ownership: one `ColorPickerView` entity per field,
 //! created once by the Styling panel alongside its
 //! retained control states. The view holds only a
@@ -117,6 +124,19 @@ use crate::features::project::color_library::{ColorLibrary, PickedColor};
 use crate::shell::theme::design_rems;
 use crate::shell::theme::TEXT_SMALL;
 
+/// Iced parity (SP-12): the 300px single-column dialog
+/// body (`color_picker/overlay.rs` `CONTENT_WIDTH`).
+const PICKER_BODY_WIDTH: f32 = 300.0;
+/// Iced's `DIALOG_MAX_SIZE.height`: the tallest picker
+/// content (SP-12).
+const PICKER_BODY_MAX_HEIGHT: f32 = 700.0;
+/// Window/popover chrome reserved when clamping the picker
+/// body against a short window: title bar, popover padding
+/// and the pinned Reset/OK footer (SP-12).
+const PICKER_WINDOW_RESERVE: f32 = 160.0;
+/// Height of the picker's top tab row and its gap, kept
+/// outside the scrolling body (SP-12).
+const PICKER_TAB_ROW_HEIGHT: f32 = 36.0;
 /// Iced parity (SP-02): the 149px saturation/value square
 /// (`color_picker/overlay.rs` `SQUARE_DIM`).
 const SV_SQUARE_DIM: f32 = 149.0;
@@ -638,6 +658,20 @@ fn picker_title(label: &'static str, cx: &App) -> impl IntoElement {
         .text_size(TEXT_SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(label)
+}
+
+/// The picker popover's page frame (SP-12): the fixed
+/// `[Color | Gradient | Library]` tab row above the scrollable
+/// body, so the tabs stay reachable while a tall page scrolls.
+fn picker_page(top_tabs: AnyElement, body: AnyElement) -> AnyElement {
+    div()
+        .w(px(PICKER_BODY_WIDTH))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(top_tabs)
+        .child(body)
+        .into_any_element()
 }
 
 /// Positions the magnifier backdrop relative to the cursor,
@@ -1217,6 +1251,16 @@ pub(crate) struct ColorPickerView {
     /// name prompt) and whether that prompt is open.
     new_set_name: Entity<InputState>,
     naming_new_set: bool,
+    /// Whether the popover shows iced's Library page
+    /// (`[Color | Gradient | Library]` top tabs, SP-12)
+    /// instead of the color/gradient editor. The library and
+    /// recents are therefore not always expanded under the
+    /// editor.
+    showing_library: bool,
+    /// Retained scroll handle for the popover body (SP-12):
+    /// the 300px column caps at iced's dialog height (or the
+    /// window) and scrolls its content instead of clipping.
+    body_scroll: ScrollHandle,
     /// Eyedropper picking loop state (Windows).
     picking: bool,
     /// True once the arming click has been released, so
@@ -1340,6 +1384,8 @@ impl ColorPickerView {
             angle_state,
             new_set_name,
             naming_new_set: false,
+            showing_library: false,
+            body_scroll: ScrollHandle::new(),
             hue,
             saturation,
             brightness,
@@ -1574,6 +1620,8 @@ impl ColorPickerView {
             self.active_stop = GradientStop::Start;
             self.stop_offsets = [0.0, 1.0];
             self.dragging_stop = None;
+            self.showing_library = false;
+            self.body_scroll = ScrollHandle::new();
         }
         let kind = self.kind;
         if let Some(panel) = self.panel.upgrade() {
@@ -1824,7 +1872,9 @@ impl ColorPickerView {
     }
 
     /// Toggle solid/gradient mode (gradient-capable
-    /// fields only; shadows never reach here).
+    /// fields only; shadows never reach here). The Color and
+    /// Gradient top tabs land here, so they also leave the
+    /// Library page (SP-12).
     fn set_mode(&mut self, gradient: bool, cx: &mut Context<Self>) {
         let kind = self.kind;
         self.with_panel(cx, |panel, cx| {
@@ -1834,7 +1884,20 @@ impl ColorPickerView {
         self.active_stop = GradientStop::Start;
         self.stop_offsets = [0.0, 1.0];
         self.dragging_stop = None;
+        self.showing_library = false;
+        self.body_scroll = ScrollHandle::new();
         cx.notify();
+    }
+
+    /// Switch between the editor and iced's Library page
+    /// (SP-12). The body scroll resets so the new page opens
+    /// at its top.
+    fn show_library(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.showing_library != show {
+            self.showing_library = show;
+            self.body_scroll = ScrollHandle::new();
+            cx.notify();
+        }
     }
 
     /// Arm/disarm the eyedropper picking loop.
@@ -2144,11 +2207,117 @@ impl Render for ColorPickerView {
         let muted = theme.muted_foreground;
         let this = cx.entity();
 
+        // Iced parity (SP-12): the legacy picker's top-level
+        // `[Color | Gradient | Library]` tab row. Color/Gradient
+        // keep the port's solid/gradient switch; Library swaps the
+        // editor for the shared swatch sets and recents instead of
+        // expanding them under every editor tab.
+        let mut top_tabs = div().flex().flex_row().items_center().gap_1();
+        {
+            let color_this = this.clone();
+            top_tabs = top_tabs.child(
+                div()
+                    .debug_selector(move || format!("color-picker-top-tab-color-{ix}"))
+                    .child(
+                        Button::new(("color-picker-top-tab-color", ix))
+                            .small()
+                            .label("Color")
+                            .selected(!gradient && !self.showing_library)
+                            .disabled(!enabled)
+                            .on_click(move |_event, _window, cx| {
+                                color_this.update(cx, |this, cx| this.set_mode(false, cx));
+                            }),
+                    ),
+            );
+        }
+        if capable {
+            let gradient_this = this.clone();
+            top_tabs = top_tabs.child(
+                div()
+                    .debug_selector(move || format!("color-picker-top-tab-gradient-{ix}"))
+                    .child(
+                        Button::new(("color-picker-top-tab-gradient", ix))
+                            .small()
+                            .label("Gradient")
+                            .selected(gradient && !self.showing_library)
+                            .disabled(!enabled)
+                            .on_click(move |_event, _window, cx| {
+                                gradient_this.update(cx, |this, cx| this.set_mode(true, cx));
+                            }),
+                    ),
+            );
+        }
+        {
+            let library_this = this.clone();
+            top_tabs = top_tabs.child(
+                div()
+                    .debug_selector(move || format!("color-picker-top-tab-library-{ix}"))
+                    .child(
+                        Button::new(("color-picker-top-tab-library", ix))
+                            .small()
+                            .label("Library")
+                            .selected(self.showing_library)
+                            .disabled(!enabled)
+                            .on_click(move |_event, _window, cx| {
+                                library_this.update(cx, |this, cx| this.show_library(true, cx));
+                            }),
+                    ),
+            );
+        }
+
+        // Eyedropper (iced draws it beside the hue slider; the
+        // port keeps it on the tab row so it stays reachable from
+        // both editor pages).
+        let pick_this = this.clone();
+        let picking = self.picking;
+        top_tabs = top_tabs
+            .child(div().flex_1().min_w_0())
+            .child(
+                div()
+                    .debug_selector(move || format!("color-picker-eyedropper-{ix}"))
+                    .child(
+                        Button::new(("color-picker-eyedropper", ix))
+                            .small()
+                            .icon(IconName::Pipette)
+                            .selected(picking)
+                            .tooltip(if picking {
+                                "Cancel pick"
+                            } else {
+                                "Pick a color from the screen"
+                            })
+                            .accessibility_label(if picking {
+                                "Cancel picking a color"
+                            } else {
+                                "Pick a color from the screen"
+                            })
+                            .disabled(!enabled || !eyedropper_available())
+                            .on_click(move |_event, _window, cx| {
+                                pick_this.update(cx, |this, cx| this.toggle_picking(cx));
+                            }),
+                    ),
+            );
+        let top_tabs = top_tabs.into_any_element();
+
+        // SP-12: cap the 300px body at iced's 700px dialog height,
+        // and against the current window, with an inner scroll so a
+        // full library or a short window never clips the picker
+        // against the window/dock.
+        let content_max_height =
+            (f32::from(window.viewport_size().height) - PICKER_WINDOW_RESERVE)
+                .clamp(240.0, PICKER_BODY_MAX_HEIGHT)
+                - PICKER_TAB_ROW_HEIGHT;
+        let body_scroll = self.body_scroll.clone();
         let mut body = div()
-            .w(px(300.0))
+            .id(("color-picker-body", ix))
+            .debug_selector(move || format!("color-picker-body-{ix}"))
+            .w_full()
+            .max_h(px(content_max_height.max(200.0)))
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap_2();
+            .gap_2()
+            .overflow_y_scroll()
+            .track_scroll(&body_scroll);
 
         // Iced parity (SP-04): Original vs New comparison at
         // the top of the picker (the pre-open snapshot next
@@ -2177,63 +2346,6 @@ impl Render for ColorPickerView {
                     )),
             );
         }
-
-        // Mode toggle + eyedropper.
-        let mut mode_row = div().flex().flex_row().items_center().gap_2();
-        if capable {
-            let solid_this = this.clone();
-            let gradient_this = this.clone();
-            mode_row = mode_row
-                .child(
-                    Button::new(("color-picker-mode-solid", ix))
-                        .small()
-                        .label("Solid")
-                        .selected(!gradient)
-                        .disabled(!enabled)
-                        .on_click(move |_event, _window, cx| {
-                            solid_this.update(cx, |this, cx| this.set_mode(false, cx));
-                        }),
-                )
-                .child(
-                    Button::new(("color-picker-mode-gradient", ix))
-                        .small()
-                        .label("Gradient")
-                        .selected(gradient)
-                        .disabled(!enabled)
-                        .on_click(move |_event, _window, cx| {
-                            gradient_this.update(cx, |this, cx| this.set_mode(true, cx));
-                        }),
-                );
-        }
-        let pick_this = this.clone();
-        let picking = self.picking;
-        mode_row = mode_row
-            .child(div().flex_1().min_w_0())
-            .child(
-                div()
-                    .debug_selector(move || format!("color-picker-eyedropper-{ix}"))
-                    .child(
-                        Button::new(("color-picker-eyedropper", ix))
-                            .small()
-                            .icon(IconName::Pipette)
-                            .selected(picking)
-                            .tooltip(if picking {
-                                "Cancel pick"
-                            } else {
-                                "Pick a color from the screen"
-                            })
-                            .accessibility_label(if picking {
-                                "Cancel picking a color"
-                            } else {
-                                "Pick a color from the screen"
-                            })
-                            .disabled(!enabled || !eyedropper_available())
-                            .on_click(move |_event, _window, cx| {
-                                pick_this.update(cx, |this, cx| this.toggle_picking(cx));
-                            }),
-                    ),
-            );
-        body = body.child(mode_row);
 
         // Live eyedropper preview while picking.
         if picking {
@@ -2278,6 +2390,245 @@ impl Render for ColorPickerView {
                 deferred(anchored().position(origin).child(pick_lens_element(ix, lens, cx)))
                     .with_priority(LENS_PRIORITY),
             );
+        }
+
+        // Iced parity (SP-12): the Library page swaps the editor out
+        // instead of expanding the shared sets and recents under it.
+        if self.showing_library {
+            // Shared library: set tabs (iced's tabs carry a close
+            // "x" once another set exists) plus the "+" name prompt,
+            // then the active set's swatch grid and the add-current
+            // button.
+            let stored = self.library.read(cx).stored().clone();
+            let active = stored
+                .active_tab
+                .min(stored.sets.len().saturating_sub(1));
+            let closable = stored.sets.len() > 1;
+            body = body.child(picker_title("Library", cx));
+            let mut set_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1();
+            for (set_ix, set) in stored.sets.iter().enumerate() {
+                let library = self.library.clone();
+                let switch_this = this.clone();
+                let tab = Button::new(("color-picker-set", set_ix))
+                    .small()
+                    .label(SharedString::from(set.name.clone()))
+                    .selected(set_ix == active)
+                    .disabled(!enabled)
+                    .on_click(move |_event, _window, cx| {
+                        library.update(cx, |library, cx| {
+                            if library.set_active_tab(set_ix) {
+                                library.persist();
+                                cx.notify();
+                            }
+                        });
+                        switch_this.update(cx, |_this, cx| cx.notify());
+                    });
+                if closable {
+                    let close_library = self.library.clone();
+                    let close_this = this.clone();
+                    set_row = set_row.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(tab)
+                            .child(
+                                Button::new(("color-picker-set-close", set_ix))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("x")
+                                    .tooltip("Remove set")
+                                    .debug_selector(move || {
+                                        format!("color-picker-set-close-{set_ix}")
+                                    })
+                                    .disabled(!enabled)
+                                    .on_click(move |_event, _window, cx| {
+                                        close_library.update(cx, |library, cx| {
+                                            if library.remove_set(set_ix) {
+                                                library.persist();
+                                                cx.notify();
+                                            }
+                                        });
+                                        close_this.update(cx, |_this, cx| cx.notify());
+                                    }),
+                            ),
+                    );
+                } else {
+                    set_row = set_row.child(tab);
+                }
+            }
+            {
+                let add_this = this.clone();
+                set_row = set_row.child(
+                    Button::new(("color-picker-set-add", ix))
+                        .small()
+                        .ghost()
+                        .label("+")
+                        .tooltip("New set")
+                        .debug_selector(move || format!("color-picker-set-add-{ix}"))
+                        .disabled(!enabled)
+                        .on_click(move |_event, window, cx| {
+                            add_this.update(cx, |this, cx| this.begin_new_set(window, cx));
+                        }),
+                );
+            }
+            body = body.child(set_row);
+
+            if self.naming_new_set {
+                // Iced's "+" opens an inline name prompt (input +
+                // Add + Cancel) in place of the swatch page.
+                let input = self.new_set_name.clone();
+                let commit_this = this.clone();
+                let cancel_this = this.clone();
+                body = body.child(
+                    div()
+                        .debug_selector(move || format!("color-picker-set-prompt-{ix}"))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(Input::new(&input).small()))
+                        .child(
+                            Button::new(("color-picker-set-add-confirm", ix))
+                                .small()
+                                .label("Add")
+                                .debug_selector(move || {
+                                    format!("color-picker-set-add-confirm-{ix}")
+                                })
+                                .disabled(!enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    commit_this.update(cx, |this, cx| this.commit_new_set(cx));
+                                }),
+                        )
+                        .child(
+                            Button::new(("color-picker-set-add-cancel", ix))
+                                .small()
+                                .outline()
+                                .label("Cancel")
+                                .debug_selector(move || {
+                                    format!("color-picker-set-add-cancel-{ix}")
+                                })
+                                .on_click(move |_event, _window, cx| {
+                                    cancel_this.update(cx, |this, cx| this.cancel_new_set(cx));
+                                }),
+                        ),
+                );
+            } else {
+                let mut library_grid = div()
+                    .id("color-picker-library-grid")
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1();
+                let active_colors: Vec<PickedColor> = stored
+                    .sets
+                    .get(active)
+                    .map(|set| {
+                        set.colors
+                            .iter()
+                            .filter_map(PickedColor::from_stored)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if active_colors.is_empty() {
+                    library_grid = library_grid.child(
+                        div()
+                            .text_size(TEXT_SMALL)
+                            .text_color(muted)
+                            .child("No swatches in this set yet."),
+                    );
+                }
+                for (swatch_ix, picked) in active_colors.iter().enumerate() {
+                    let picked = *picked;
+                    let picker = this.clone();
+                    library_grid = library_grid.child(swatch(
+                        "color-picker-library-swatch",
+                        swatch_ix,
+                        picked,
+                        border,
+                        move |_window, cx| {
+                            picker.update(cx, |this, cx| this.apply_picked_color(picked, cx));
+                        },
+                    ));
+                }
+                body = body
+                    .child(
+                        div()
+                            .debug_selector({
+                                let ix = self.kind.ix();
+                                move || format!("color-picker-library-{ix}")
+                            })
+                            .child(library_grid),
+                    )
+                    .child({
+                        let library = self.library.clone();
+                        let add_current_this = this.clone();
+                        let current = value.picked();
+                        Button::new(("color-picker-add-current", ix))
+                            .small()
+                            .label("Add current to library")
+                            .disabled(!enabled)
+                            .on_click(move |_event, _window, cx| {
+                                library.update(cx, |library, cx| {
+                                    if library.add_to_active_set(current) {
+                                        library.persist();
+                                        cx.notify();
+                                    }
+                                });
+                                add_current_this.update(cx, |_this, cx| cx.notify());
+                            })
+                    });
+            }
+
+            // Recents (newest first), click to re-apply.
+            body = body.child(picker_title("Recents", cx));
+            let recents: Vec<PickedColor> = stored
+                .recents
+                .iter()
+                .filter_map(PickedColor::from_stored)
+                .collect();
+            let mut recents_grid = div()
+                .id("color-picker-recents-grid")
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_1();
+            if recents.is_empty() {
+                recents_grid = recents_grid.child(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child("No recent colors yet."),
+                );
+            }
+            for (recent_ix, picked) in recents.iter().enumerate() {
+                let picked = *picked;
+                let picker = this.clone();
+                recents_grid = recents_grid.child(swatch(
+                    "color-picker-recents-swatch",
+                    recent_ix,
+                    picked,
+                    border,
+                    move |_window, cx| {
+                        picker.update(cx, |this, cx| this.apply_picked_color(picked, cx));
+                    },
+                ));
+            }
+            body = body.child(
+                div()
+                    .debug_selector({
+                        let ix = self.kind.ix();
+                        move || format!("color-picker-recents-{ix}")
+                    })
+                    .child(recents_grid),
+            );
+
+            return picker_page(top_tabs, body.into_any_element());
         }
 
         // HSV picker (SP-02, iced parity): the 149px
@@ -2549,240 +2900,7 @@ impl Render for ColorPickerView {
             }
         }
 
-        // Shared library: set tabs (iced's tabs carry a close
-        // "x" once another set exists) plus the "+" name prompt,
-        // then the active set's swatch grid and the add-current
-        // button.
-        let stored = self.library.read(cx).stored().clone();
-        let active = stored
-            .active_tab
-            .min(stored.sets.len().saturating_sub(1));
-        let closable = stored.sets.len() > 1;
-        body = body.child(picker_title("Library", cx));
-        let mut set_row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_1();
-        for (set_ix, set) in stored.sets.iter().enumerate() {
-            let library = self.library.clone();
-            let switch_this = this.clone();
-            let tab = Button::new(("color-picker-set", set_ix))
-                .small()
-                .label(SharedString::from(set.name.clone()))
-                .selected(set_ix == active)
-                .disabled(!enabled)
-                .on_click(move |_event, _window, cx| {
-                    library.update(cx, |library, cx| {
-                        if library.set_active_tab(set_ix) {
-                            library.persist();
-                            cx.notify();
-                        }
-                    });
-                    switch_this.update(cx, |_this, cx| cx.notify());
-                });
-            if closable {
-                let close_library = self.library.clone();
-                let close_this = this.clone();
-                set_row = set_row.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .child(tab)
-                        .child(
-                            Button::new(("color-picker-set-close", set_ix))
-                                .xsmall()
-                                .ghost()
-                                .label("x")
-                                .tooltip("Remove set")
-                                .debug_selector(move || {
-                                    format!("color-picker-set-close-{set_ix}")
-                                })
-                                .disabled(!enabled)
-                                .on_click(move |_event, _window, cx| {
-                                    close_library.update(cx, |library, cx| {
-                                        if library.remove_set(set_ix) {
-                                            library.persist();
-                                            cx.notify();
-                                        }
-                                    });
-                                    close_this.update(cx, |_this, cx| cx.notify());
-                                }),
-                        ),
-                );
-            } else {
-                set_row = set_row.child(tab);
-            }
-        }
-        {
-            let add_this = this.clone();
-            set_row = set_row.child(
-                Button::new(("color-picker-set-add", ix))
-                    .small()
-                    .ghost()
-                    .label("+")
-                    .tooltip("New set")
-                    .debug_selector(move || format!("color-picker-set-add-{ix}"))
-                    .disabled(!enabled)
-                    .on_click(move |_event, window, cx| {
-                        add_this.update(cx, |this, cx| this.begin_new_set(window, cx));
-                    }),
-            );
-        }
-        body = body.child(set_row);
-
-        if self.naming_new_set {
-            // Iced's "+" opens an inline name prompt (input +
-            // Add + Cancel) in place of the swatch page.
-            let input = self.new_set_name.clone();
-            let commit_this = this.clone();
-            let cancel_this = this.clone();
-            body = body.child(
-                div()
-                    .debug_selector(move || format!("color-picker-set-prompt-{ix}"))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(div().flex_1().min_w_0().child(Input::new(&input).small()))
-                    .child(
-                        Button::new(("color-picker-set-add-confirm", ix))
-                            .small()
-                            .label("Add")
-                            .debug_selector(move || {
-                                format!("color-picker-set-add-confirm-{ix}")
-                            })
-                            .disabled(!enabled)
-                            .on_click(move |_event, _window, cx| {
-                                commit_this.update(cx, |this, cx| this.commit_new_set(cx));
-                            }),
-                    )
-                    .child(
-                        Button::new(("color-picker-set-add-cancel", ix))
-                            .small()
-                            .outline()
-                            .label("Cancel")
-                            .debug_selector(move || {
-                                format!("color-picker-set-add-cancel-{ix}")
-                            })
-                            .on_click(move |_event, _window, cx| {
-                                cancel_this.update(cx, |this, cx| this.cancel_new_set(cx));
-                            }),
-                    ),
-            );
-        } else {
-            let mut library_grid = div()
-                .id("color-picker-library-grid")
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_1();
-            let active_colors: Vec<PickedColor> = stored
-                .sets
-                .get(active)
-                .map(|set| {
-                    set.colors
-                        .iter()
-                        .filter_map(PickedColor::from_stored)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if active_colors.is_empty() {
-                library_grid = library_grid.child(
-                    div()
-                        .text_size(TEXT_SMALL)
-                        .text_color(muted)
-                        .child("No swatches in this set yet."),
-                );
-            }
-            for (swatch_ix, picked) in active_colors.iter().enumerate() {
-                let picked = *picked;
-                let picker = this.clone();
-                library_grid = library_grid.child(swatch(
-                    "color-picker-library-swatch",
-                    swatch_ix,
-                    picked,
-                    border,
-                    move |_window, cx| {
-                        picker.update(cx, |this, cx| this.apply_picked_color(picked, cx));
-                    },
-                ));
-            }
-            body = body
-                .child(
-                    div()
-                        .debug_selector({
-                            let ix = self.kind.ix();
-                            move || format!("color-picker-library-{ix}")
-                        })
-                        .child(library_grid),
-                )
-                .child({
-                    let library = self.library.clone();
-                    let add_current_this = this.clone();
-                    let current = value.picked();
-                    Button::new(("color-picker-add-current", ix))
-                        .small()
-                        .label("Add current to library")
-                        .disabled(!enabled)
-                        .on_click(move |_event, _window, cx| {
-                            library.update(cx, |library, cx| {
-                                if library.add_to_active_set(current) {
-                                    library.persist();
-                                    cx.notify();
-                                }
-                            });
-                            add_current_this.update(cx, |_this, cx| cx.notify());
-                        })
-                });
-        }
-
-        // Recents (newest first), click to re-apply.
-        body = body.child(picker_title("Recents", cx));
-        let recents: Vec<PickedColor> = stored
-            .recents
-            .iter()
-            .filter_map(PickedColor::from_stored)
-            .collect();
-        let mut recents_grid = div()
-            .id("color-picker-recents-grid")
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_1();
-        if recents.is_empty() {
-            recents_grid = recents_grid.child(
-                div()
-                    .text_size(TEXT_SMALL)
-                    .text_color(muted)
-                    .child("No recent colors yet."),
-            );
-        }
-        for (recent_ix, picked) in recents.iter().enumerate() {
-            let picked = *picked;
-            let picker = this.clone();
-            recents_grid = recents_grid.child(swatch(
-                "color-picker-recents-swatch",
-                recent_ix,
-                picked,
-                border,
-                move |_window, cx| {
-                    picker.update(cx, |this, cx| this.apply_picked_color(picked, cx));
-                },
-            ));
-        }
-        body = body.child(
-            div()
-                .debug_selector({
-                    let ix = self.kind.ix();
-                    move || format!("color-picker-recents-{ix}")
-                })
-                .child(recents_grid),
-        );
-
-        body.into_any_element()
+        picker_page(top_tabs, body.into_any_element())
     }
 }
 
@@ -3125,7 +3243,7 @@ impl RenderOnce for StyleColorField {
                             let reset_picker = reset_picker.clone();
                             let ok_picker = ok_picker.clone();
                             div()
-                                .w(px(300.0))
+                                .w(px(PICKER_BODY_WIDTH))
                                 .flex()
                                 .flex_col()
                                 .gap_2()
@@ -3389,6 +3507,15 @@ mod tests {
         vcx.run_until_parked();
     }
 
+    /// Click the fill picker's iced Library top tab (SP-12).
+    fn open_library_page(vcx: &mut VisualTestContext) {
+        let tab = vcx
+            .debug_bounds("color-picker-top-tab-library-0")
+            .expect("the picker draws its Library top tab");
+        vcx.simulate_click(tab.center(), Modifiers::default());
+        draw(vcx);
+    }
+
     /// Acceptance: solid + gradient applies land in the
     /// working copy (and record recents), and slider
     /// edits retarget the active gradient stop.
@@ -3452,10 +3579,12 @@ mod tests {
         assert_eq!(working.gradient_b, [0, 0, 255, 255]);
     }
 
-    /// Visual: the closed field draws, and clicking it
-    /// opens the picker popover with library + recents.
+    /// Visual: the closed field draws, and clicking it opens the
+    /// picker popover on iced's Color tab. The library and recents
+    /// live behind the Library top tab (SP-12), not under the
+    /// editor.
     #[gpui_kit::test]
-    fn field_opens_picker_popover_with_library(cx: &mut TestAppContext) {
+    fn field_opens_picker_popover_on_color_tab(cx: &mut TestAppContext) {
         let (model, entry) = model_with_one_entry(cx);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
@@ -3468,14 +3597,111 @@ mod tests {
         vcx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
         vcx.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
         draw(&mut vcx);
+        for selector in [
+            "color-picker-top-tab-color-0",
+            "color-picker-top-tab-gradient-0",
+            "color-picker-top-tab-library-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "picker popover draws the {selector} top tab"
+            );
+        }
+        assert!(
+            vcx.debug_bounds("color-picker-library-0").is_none(),
+            "the editor page does not expand the library"
+        );
+        assert!(
+            vcx.debug_bounds("color-picker-recents-0").is_none(),
+            "the editor page does not expand the recents"
+        );
+
+        open_library_page(&mut vcx);
         assert!(
             vcx.debug_bounds("color-picker-library-0").is_some(),
-            "picker popover shows the library section"
+            "the Library tab shows the shared library"
         );
         assert!(
             vcx.debug_bounds("color-picker-recents-0").is_some(),
-            "picker popover shows the recents section"
+            "the Library tab shows the recents"
         );
+    }
+
+    /// Acceptance (SP-12): the shared library and recents are the
+    /// iced Library top tab instead of always-expanded sections,
+    /// and the 300px picker body caps its height and scrolls its
+    /// content instead of clipping against the window/dock.
+    #[gpui_kit::test]
+    fn picker_library_is_tabbed_and_body_scrolls(cx: &mut TestAppContext) {
+        let (model, entry) = model_with_one_entry(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(entry), cx));
+        draw(&mut vcx);
+
+        let swatch = vcx
+            .debug_bounds("style-color-swatch-0")
+            .expect("fill color swatch is drawn");
+        vcx.simulate_click(swatch.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds("color-picker-library-0").is_none(),
+            "the library is not expanded under the editor"
+        );
+        assert!(
+            vcx.debug_bounds("color-picker-recents-0").is_none(),
+            "the recents are not expanded under the editor"
+        );
+
+        // Shrink the window: the editor body caps below the
+        // window height and scrolls instead of clipping.
+        vcx.simulate_resize(size(px(1024.0), px(500.0)));
+        draw(&mut vcx);
+        let body = vcx
+            .debug_bounds("color-picker-body-0")
+            .expect("the picker body is drawn");
+        assert!(
+            (f32::from(body.size.width) - 300.0).abs() < 0.5,
+            "iced's 300px column, got {:?}",
+            body.size.width
+        );
+        assert!(
+            f32::from(body.size.height) <= 320.0,
+            "the body caps below a 500px window, got {:?}",
+            body.size.height
+        );
+        let picker = panel.update(cx, |panel, _cx| panel.color_picker(ColorKind::Fill));
+        assert!(
+            picker.update(cx, |picker, _cx| picker.body_scroll.max_offset().y) > px(0.0),
+            "a tall editor overflows the capped body"
+        );
+        vcx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        draw(&mut vcx);
+        assert!(
+            picker.update(cx, |picker, _cx| picker.body_scroll.offset().y) < px(0.0),
+            "the wheel scrolls the picker body"
+        );
+
+        // The Library tab swaps the editor out; the Color tab
+        // swaps it back.
+        open_library_page(&mut vcx);
+        assert!(vcx.debug_bounds("color-picker-library-0").is_some());
+        assert!(vcx.debug_bounds("color-picker-recents-0").is_some());
+        assert!(
+            vcx.debug_bounds("color-picker-sv-square-0").is_none(),
+            "the editor page is swapped out on the Library tab"
+        );
+        let color_tab = vcx
+            .debug_bounds("color-picker-top-tab-color-0")
+            .expect("the picker draws its Color top tab");
+        vcx.simulate_click(color_tab.center(), Modifiers::default());
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("color-picker-sv-square-0").is_some());
+        assert!(vcx.debug_bounds("color-picker-library-0").is_none());
     }
 
     /// Acceptance (SP-03): the library's set tabs manage named
@@ -3511,6 +3737,8 @@ mod tests {
             .expect("fill color swatch is drawn");
         vcx.simulate_click(swatch.center(), Modifiers::default());
         draw(&mut vcx);
+        // SP-12: the sets live on iced's Library top tab.
+        open_library_page(&mut vcx);
 
         // One set: the close marks are hidden, the "+" tab is
         // present and opens the inline name prompt.
@@ -3642,7 +3870,7 @@ mod tests {
             "reset restores the color captured when the picker opened"
         );
         assert!(
-            vcx.debug_bounds("color-picker-library-0").is_some(),
+            vcx.debug_bounds("color-picker-ok-0").is_some(),
             "reset keeps the picker open"
         );
 
@@ -3656,7 +3884,7 @@ mod tests {
         vcx.simulate_click(ok.center(), Modifiers::default());
         draw(&mut vcx);
         assert!(
-            vcx.debug_bounds("color-picker-library-0").is_none(),
+            vcx.debug_bounds("color-picker-top-tab-library-0").is_none(),
             "OK dismisses the picker popover"
         );
         let recents = picker.update(cx, |picker, cx| {
@@ -3717,6 +3945,16 @@ mod tests {
         for selector in [
             "color-picker-preview-original-checker-0",
             "color-picker-preview-new-checker-0",
+        ] {
+            assert!(
+                vcx.debug_bounds(selector).is_some(),
+                "transparency checkerboard is drawn for {selector}"
+            );
+        }
+        // SP-12: the swatch and recents checkerboards live on the
+        // Library top tab.
+        open_library_page(&mut vcx);
+        for selector in [
             "color-picker-library-swatch-checker-0",
             "color-picker-recents-swatch-checker-0",
             "styling-preset-0-checker",
