@@ -26,8 +26,11 @@
 //! RenderOnce strip.
 
 use easyscanlate_model::EntryStyle;
+// The full Lucide catalog; the component crate's curated `IconName` has no
+// plain circle for the empty scroll hint.
+use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 
 use crate::features::project::viewer::text::gpui_font_for;
