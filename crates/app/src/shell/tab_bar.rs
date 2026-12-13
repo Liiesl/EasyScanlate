@@ -31,13 +31,14 @@
 //! per the coding guides controlled-component rule.
 
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::IconName;
 use gpui_kit::*;
 
 use super::state::ActiveView;
@@ -145,6 +146,8 @@ fn chip(
 pub(crate) const TAB_BAR_SELECTOR: &str = "shell-tab-bar";
 /// Debug selector wrapping the Home entry button.
 pub(crate) const HOME_ENTRY_SELECTOR: &str = "shell-home-entry";
+/// Debug selector of the Home chip's app mark (SH-10).
+pub(crate) const HOME_ICON_SELECTOR: &str = "shell-home-app-icon";
 
 /// Stable identity of one open document tab, assigned by the shell
 /// when the tab is created and never reused for a different
@@ -253,6 +256,22 @@ impl ShellTabSelection {
     pub(crate) fn is_home(self) -> bool {
         matches!(self, Self::Home)
     }
+}
+
+/// The legacy title strip's Home app mark: the same bundled
+/// `assets/app_icon.ico` bytes Iced decoded for the chip
+/// (`ui/src/chrome/tabs.rs:174-181`), decoded once through GPUI's
+/// image path instead of the document glyph the port substituted
+/// (SH-10). The image keeps the icon's own pixels, like Iced's
+/// `iced::widget::image`; the chip draws it at 14x14.
+fn home_app_icon() -> Arc<Image> {
+    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    Arc::clone(ICON.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Ico,
+            include_bytes!("../../../../assets/app_icon.ico").to_vec(),
+        ))
+    }))
 }
 
 type HomeClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -372,7 +391,14 @@ impl ShellTabBar {
         .debug_selector(|| HOME_ENTRY_SELECTOR.to_string())
         .gap(px(6.))
         .justify_start()
-        .child(Icon::new(IconName::FileText).with_size(px(14.)))
+        .child(
+            div()
+                .debug_selector(|| HOME_ICON_SELECTOR.to_string())
+                .flex_shrink_0()
+                .w(px(14.))
+                .h(px(14.))
+                .child(img(home_app_icon()).w(px(14.)).h(px(14.))),
+        )
         .child(div().min_w_0().truncate().child(HOME_TAB_LABEL));
         if let Some(handler) = self.on_home_click.clone() {
             let scroll_handle = self.scroll_handle.clone();

@@ -3677,13 +3677,31 @@ mod tests {
                     <= f32::from(title.origin.y) + f32::from(title.size.height) + 1.0,
             "tab strip sits inside the title bar"
         );
+        let home_entry = cx
+            .debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
+            .expect("Home entry is drawn");
         assert!(
-            cx.debug_bounds(super::tab_bar::HOME_ENTRY_SELECTOR)
-                .expect("Home entry is drawn")
-                .size
-                .width
-                > px(0.),
+            home_entry.size.width > px(0.),
             "Home entry has non-zero width"
+        );
+        // SH-10: the chip carries the bundled app mark at the legacy
+        // 14x14 size, not the document glyph the port substituted.
+        let home_icon = cx
+            .debug_bounds(super::tab_bar::HOME_ICON_SELECTOR)
+            .expect("the Home chip draws the app mark");
+        assert_eq!(
+            (home_icon.size.width, home_icon.size.height),
+            (px(14.), px(14.)),
+            "the app mark keeps the legacy 14x14 size"
+        );
+        assert!(
+            home_icon.origin.x >= home_entry.origin.x
+                && home_icon.origin.x + home_icon.size.width
+                    <= home_entry.origin.x + home_entry.size.width
+                && home_icon.origin.y >= home_entry.origin.y
+                && home_icon.origin.y + home_icon.size.height
+                    <= home_entry.origin.y + home_entry.size.height,
+            "the app mark sits inside the Home chip"
         );
         assert!(
             selector_bounds(cx, super::tab_bar::document_tab_selector(
