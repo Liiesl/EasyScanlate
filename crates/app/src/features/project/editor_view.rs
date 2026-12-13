@@ -64,11 +64,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use gpui_kit::component::dock::{
     BasePanel, DockArea, DockAreaState, DockEvent, Panel, PanelEvent, panel_handle, register_panel,
@@ -121,6 +118,7 @@ use crate::settings_state::SettingsSnapshot;
 pub(crate) use super::panels::styling::{STYLING_PANEL_NAME, STYLING_PANEL_SELECTOR};
 use super::panels::actions::{ActionsBar, ActionsBarSnapshot};
 use super::toolbar::{ManualToolMode, ToolRail, ToolRailSnapshot};
+use super::viewer::compare::PaneKind;
 use super::viewer::inline_editor;
 use super::viewer::input::ViewerEvent;
 use super::viewer::context_menu::{EntryMenuSnapshot, entry_menu, save_menu};
@@ -131,6 +129,7 @@ use super::viewer::focus::{
 use super::viewer::patch::{
     PATCH_HIGHLIGHT_SELECTOR, SelectedPatch, clip_to_viewport, display_rect as patch_display_rect,
 };
+use super::viewer::quick_actions::{self, QuickActions};
 use super::viewer::text::EntryTextData;
 use super::viewer::toolbar::{
     ENTRY_TOOLBAR_HEIGHT_REM, ENTRY_TOOLBAR_WIDTH_REM, EntryToolbar, EntryToolbarButton,
@@ -1134,81 +1133,67 @@ impl Render for ViewerPanel {
                     .child(toolbar),
             );
         }
-        // Save menu (#146): the legacy overlay Save
-        // split button's GPUI home, bottom-left over
-        // the viewer. Its menu dispatches Save/Export
-        // through the viewer focus; dismiss restores
-        // focus via the subscription (guide pattern).
-        if !is_empty {
+        // Quick actions (P8 visual VW-05, legacy overlay column):
+        // Up/Save/Down 12px from the current pane's bottom-left,
+        // the legacy 36px circles and 84x32 dark Save chip. Up and
+        // Down jump to the content ends (not by a viewport page);
+        // Save opens the save/image split menu at the chip's right,
+        // through the viewer focus, with dismiss restoring focus via
+        // the subscription (guide pattern). A manual mode hides the
+        // column and Compare's original pane never carries it: the
+        // inset follows the current pane (quick_actions).
+        if !is_empty && quick_actions::visible_for(self.compare_config, PaneKind::Current) {
             let panel = cx.entity().downgrade();
             let viewer_focus = self.focus_handle.clone();
-            // Iced's floating page nav: up, Save, down at the page's
-            // bottom-left (ui/src/main_area/viewer). Up/down page the
-            // retained scroll offset by one viewport.
-            let page = self
+            let rem = window.rem_size();
+            let pane_left = self
                 .viewer_state
                 .read(cx)
                 .viewport_bounds()
-                .map(|bounds| bounds.size.height)
-                .unwrap_or(px(400.0));
-            let page_up = -f32::from(page);
-            let page_down = f32::from(page);
+                .map(|viewport| {
+                    quick_actions::current_pane_left(
+                        viewport,
+                        self.compare_config.effective_mode(),
+                    )
+                })
+                .unwrap_or_else(|| px(0.0));
+            let left = px(
+                f32::from(pane_left)
+                    + f32::from(quick_actions::QUICK_ACTIONS_INSET.to_pixels(rem)),
+            );
+            let bottom = quick_actions::QUICK_ACTIONS_INSET.to_pixels(rem);
             let up_state = self.viewer_state.clone();
             let down_state = self.viewer_state.clone();
             card = card.child(
                 div()
                     .absolute()
-                    .left_2()
-                    .bottom_2()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("viewer-scroll-up")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowUp)
-                            .tooltip("Previous page")
-                            .on_click(move |_event, _window, cx| {
-                                up_state.update(cx, |state, cx| {
-                                    state.scroll_by(px(page_up), cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        Button::new("viewer-save-menu")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Save)
-                            .label("Save")
-                            .accessibility_label("Save menu")
-                            .dropdown_menu(move |menu, _window, cx| {
-                                let popup = cx.entity();
-                                let _ = panel.update(cx, |this, cx| {
-                                    this._menu_dismiss_subscription = Some(cx.subscribe(
-                                        &popup,
-                                        |this, _popup, _: &DismissEvent, cx| {
-                                            this.restore_focus_pending = true;
-                                            cx.notify();
-                                        },
-                                    ));
-                                });
-                                save_menu(menu, true, viewer_focus.clone())
-                            }),
-                    )
-                    .child(
-                        Button::new("viewer-scroll-down")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowDown)
-                            .tooltip("Next page")
-                            .on_click(move |_event, _window, cx| {
-                                down_state.update(cx, |state, cx| {
-                                    state.scroll_by(px(page_down), cx);
-                                });
-                            }),
-                    ),
+                    .left(left)
+                    .bottom(bottom)
+                    .child(QuickActions::new(
+                        Rc::new(move |_event, _window, cx| {
+                            up_state.update(cx, |state, cx| {
+                                state.scroll_to_top(cx);
+                            });
+                        }),
+                        Rc::new(move |_event, _window, cx| {
+                            down_state.update(cx, |state, cx| {
+                                state.scroll_to_bottom(cx);
+                            });
+                        }),
+                        Rc::new(move |menu, _window, cx| {
+                            let popup = cx.entity();
+                            let _ = panel.update(cx, |this, cx| {
+                                this._menu_dismiss_subscription = Some(cx.subscribe(
+                                    &popup,
+                                    |this, _popup, _: &DismissEvent, cx| {
+                                        this.restore_focus_pending = true;
+                                        cx.notify();
+                                    },
+                                ));
+                            });
+                            save_menu(menu, true, viewer_focus.clone())
+                        }),
+                    )),
             );
         }
         // The page card fills the Viewer panel body; the rail and actions
