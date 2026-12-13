@@ -811,24 +811,33 @@ impl Render for ViewerPanel {
             (Some(entry), Some(session)) => {
                 let viewer = self.viewer_state.read(cx);
                 let measured = viewer.viewport_bounds();
-                inline_editor::editing_rect(
+                let frame = inline_editor::editing_frame(
                     &snapshot,
                     measured,
                     viewer.scroll_offset_y(),
                     self.compare_config,
                     entry,
-                )
-                .zip(measured)
-                .map(|(rect, origin)| {
+                );
+                // The fitted editor style needs the same
+                // resolved snapshot row the canvas paints
+                // (display text, resolved style, view quad).
+                let data = snapshot
+                    .iter()
+                    .flat_map(|page| page.entries.iter())
+                    .find(|data| data.id == entry)
+                    .cloned();
+                frame.zip(measured).zip(data).map(|((frame, origin), data)| {
                     (
                         entry,
                         session.state().clone(),
+                        data,
+                        frame.scale,
                         Bounds {
                             origin: point(
-                                rect.origin.x - origin.origin.x,
-                                rect.origin.y - origin.origin.y,
+                                frame.rect.origin.x - origin.origin.x,
+                                frame.rect.origin.y - origin.origin.y,
                             ),
-                            size: rect.size,
+                            size: frame.rect.size,
                         },
                     )
                 })
@@ -1040,12 +1049,15 @@ impl Render for ViewerPanel {
         // Inline overlay editor (#145): absolutely
         // placed over the viewer at the render-computed
         // rect; keys route to the panel session owner.
-        if let Some((entry, state, rect)) = overlay {
+        if let Some((entry, state, data, scale, rect)) = overlay {
             let panel = cx.entity();
             card = card.child(inline_editor::render_overlay(
                 state,
                 entry,
+                &data,
                 rect,
+                scale,
+                window,
                 Rc::new(move |event, window, cx| {
                     panel.update(cx, |this, cx| {
                         this.on_inline_edit_key_down(event, window, cx);

@@ -292,6 +292,7 @@ These are **not** counted as lazy divergence. They are recorded so future parity
 | Settings store/GPUI entity, settings snapshot plumbing | ADR-0001 D7 | No visual effect by itself. |
 | Update service/window persistence/focus semantics | P7 | Covered by P7 #248 manual pass; no new visual gap. |
 | UI font-size Shift step (ST-14) | Kit `NumberInput` steps by a fixed value; its step strategy receives no keyboard modifiers | Shift+step still moves one point instead of five. The control is otherwise the legacy typed/stepped NumberInput (8..=30, step 1, typed values clamp). |
+| Inline editor letter spacing (VW-10) | GPUI's `TextStyle` has no letter-spacing field and the kit `Textarea` only reads font family/weight/style, size, line height and colour (gpui-pre-0.3.16 `src/style.rs`; gpui-component-0.13.0 `src/input/input.rs`) | The floating editor now matches the entry font, fitted/fixed size, line height, caps fit, text colour, background, 2px accent border and padding, but glyphs keep the font's natural tracking instead of the entry's `letter_spacing`. |
 
 ---
 
