@@ -64,6 +64,7 @@
 
 use std::collections::BTreeMap;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::switch::Switch;
@@ -74,9 +75,9 @@ use gpui_kit::component::switch::Switch;
 // through the gpui test macro recursively (OCR tab
 // precedent: explicit imports, glob-free tests).
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Subscription, Window, div,
-    px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 
 use easyscanlate_settings::{Connection, Settings};
@@ -87,6 +88,7 @@ use easyscanlate_translation_session::{
 
 use crate::settings_state::SettingsState;
 
+use super::super::card::{card, card_with_trailing, plain_separator};
 use super::super::connect::{CUSTOM_PROVIDER_IDS, ConnectDialog, ConnectDialogEvent};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
@@ -656,21 +658,6 @@ impl TranslationTab {
         }
     }
 
-    fn render_section_heading(
-        title: &'static str,
-        count: String,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().text_base().child(title))
-            .child(div().flex_1())
-            .child(div().text_size(TEXT_SMALL).text_color(muted).child(count))
-    }
-
     /// One provider row: status dot, name + masked status,
     /// and the section's action buttons. 'selector' is the
     /// stable key of the primary button for this section.
@@ -915,14 +902,13 @@ impl Render for TranslationTab {
         } else if show_intro {
             // Legacy intro card: it is searchable by its own
             // terms even while the tab heading stays hidden.
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_base().child(INTRO_TITLE))
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_INTRO)),
-            );
+            body = body.child(card(
+                "translation-intro-card",
+                IconName::Languages,
+                INTRO_TITLE,
+                TAB_INTRO,
+                cx,
+            ));
         }
 
         if show_status {
@@ -967,15 +953,20 @@ impl Render for TranslationTab {
             } else {
                 format!("{} connected", connected_rows.len())
             };
-            let mut connected_section = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::render_section_heading(
-                    CONNECTED_TITLE,
-                    connected_count,
-                    cx,
-                ));
+            let mut connected_section = card_with_trailing(
+                "translation-connected-card",
+                IconName::PlugZap,
+                CONNECTED_TITLE,
+                "",
+                Some(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(connected_count)
+                        .into_any_element(),
+                ),
+                cx,
+            );
             if connected_rows.is_empty() {
                 connected_section = connected_section.child(
                     div()
@@ -988,7 +979,10 @@ impl Render for TranslationTab {
                         )),
                 );
             } else {
-                for row in &connected_rows {
+                for (ix, row) in connected_rows.iter().enumerate() {
+                    if ix > 0 {
+                        connected_section = connected_section.child(plain_separator());
+                    }
                     connected_section =
                         connected_section.child(self.render_provider_row(row, cx));
                 }
@@ -998,21 +992,20 @@ impl Render for TranslationTab {
 
         // Recommended section.
         if show_recommended {
-            let mut recommended_section = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::render_section_heading(
-                    RECOMMENDED_TITLE,
-                    format!("{} recommended", recommended_rows.len()),
-                    cx,
-                ))
-                .child(
+            let mut recommended_section = card_with_trailing(
+                "translation-recommended-card",
+                IconName::Star,
+                RECOMMENDED_TITLE,
+                RECOMMENDED_SUBTITLE,
+                Some(
                     div()
-                        .text_size(TEXT_LABEL)
+                        .text_size(TEXT_SMALL)
                         .text_color(muted)
-                        .child(RECOMMENDED_SUBTITLE),
-                );
+                        .child(format!("{} recommended", recommended_rows.len()))
+                        .into_any_element(),
+                ),
+                cx,
+            );
             if recommended_rows.is_empty() {
                 recommended_section = recommended_section.child(
                     div()
@@ -1025,7 +1018,10 @@ impl Render for TranslationTab {
                         )),
                 );
             } else {
-                for row in &recommended_rows {
+                for (ix, row) in recommended_rows.iter().enumerate() {
+                    if ix > 0 {
+                        recommended_section = recommended_section.child(plain_separator());
+                    }
                     recommended_section =
                         recommended_section.child(self.render_recommended_row(row, cx));
                 }
@@ -1035,15 +1031,20 @@ impl Render for TranslationTab {
 
         // Available section.
         if show_available {
-            let mut available_section = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::render_section_heading(
-                    AVAILABLE_TITLE,
-                    format!("{} available", available_rows.len()),
-                    cx,
-                ));
+            let mut available_section = card_with_trailing(
+                "translation-available-card",
+                IconName::Globe,
+                AVAILABLE_TITLE,
+                "",
+                Some(
+                    div()
+                        .text_size(TEXT_SMALL)
+                        .text_color(muted)
+                        .child(format!("{} available", available_rows.len()))
+                        .into_any_element(),
+                ),
+                cx,
+            );
             if available_rows.is_empty() {
                 available_section = available_section.child(
                     div()
@@ -1056,7 +1057,10 @@ impl Render for TranslationTab {
                         )),
                 );
             } else {
-                for row in &available_rows {
+                for (ix, row) in available_rows.iter().enumerate() {
+                    if ix > 0 {
+                        available_section = available_section.child(plain_separator());
+                    }
                     available_section =
                         available_section.child(self.render_provider_row(row, cx));
                 }
@@ -1069,47 +1073,44 @@ impl Render for TranslationTab {
         // free/paid/filter/models/manage/dropdown).
         if options_visible {
             body = body.child(
-                div()
-                    .debug_selector(|| TRANSLATION_OPTIONS_SELECTOR.to_string())
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(Self::render_section_heading(
-                        OPTIONS_TITLE,
-                        String::new(),
-                        cx,
-                    ))
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(OPTIONS_SUBTITLE))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().text_size(TEXT_LABEL).child(FREE_ONLY_LABEL))
-                                    .child(
-                                        div()
-                                            .text_size(TEXT_SMALL)
-                                            .text_color(muted)
-                                            .child(FREE_ONLY_HELPER),
-                                    ),
-                            )
-                            .child(
-                                Switch::new("translation-free-only")
-                                    .checked(snapshot.free_only)
-                                    .accessibility_label(FREE_ONLY_LABEL)
-                                    .on_change(cx.listener(|this, checked, _window, cx| {
-                                        this.set_free_only(*checked, cx);
-                                    })),
-                            ),
-                    )
-                    .child(div().text_size(TEXT_SMALL).text_color(muted).child(OPTIONS_FOOTER)),
+                card(
+                    TRANSLATION_OPTIONS_SELECTOR,
+                    IconName::Settings,
+                    OPTIONS_TITLE,
+                    OPTIONS_SUBTITLE,
+                    cx,
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_size(TEXT_LABEL).child(FREE_ONLY_LABEL))
+                                .child(
+                                    div()
+                                        .text_size(TEXT_SMALL)
+                                        .text_color(muted)
+                                        .child(FREE_ONLY_HELPER),
+                                ),
+                        )
+                        .child(
+                            Switch::new("translation-free-only")
+                                .checked(snapshot.free_only)
+                                .accessibility_label(FREE_ONLY_LABEL)
+                                .on_change(cx.listener(|this, checked, _window, cx| {
+                                    this.set_free_only(*checked, cx);
+                                })),
+                        ),
+                )
+                .child(plain_separator())
+                .child(div().text_size(TEXT_SMALL).text_color(muted).child(OPTIONS_FOOTER)),
             );
         }
 

@@ -148,6 +148,7 @@ pub(crate) mod commands;
 pub(crate) mod export_progress;
 pub(crate) mod loading_splash;
 pub(crate) mod menus;
+pub(crate) mod segmented;
 // The services bundle's individual handles are consumed by
 // feature views landing in later issues (#93 home, #103 engine
 // dispatch, #119 settings UI); allow dead code until then so the
@@ -5696,6 +5697,60 @@ mod tests {
             shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
             None,
             "Cancel clears the pending close"
+        );
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.document_tab_count()),
+            1,
+            "cancel keeps the dirty tab (and the window)"
+        );
+    }
+
+    /// DL-08 (#433): Iced's dirty-close overlay routes a press on the
+    /// dim layer to TabCloseCancel (confirm_close.rs:143-161); the port
+    /// disabled the backdrop, leaving only Escape and Cancel. A press
+    /// below the card must clear the pending close and keep the tab.
+    #[gpui_kit::test]
+    fn close_dialog_backdrop_press_cancels_the_pending_close(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+
+        use gpui_kit::{Modifiers, MouseButton};
+
+        cx.update(init_app);
+        let (mut vcx, shell) = open_shell_window(cx);
+        let shell_focus = shell.read_with(cx, |shell, _cx| shell.shell_focus.clone());
+
+        create_document_tab(&mut vcx, &shell_focus);
+        let model = shell
+            .read_with(cx, |shell, _cx| shell.document_tab_model(0))
+            .expect("tab model exists");
+        model.update(cx, |model, cx| {
+            model.mark_saved(PathBuf::from("chapter.mmtl"), cx);
+            let _ = model.set_series(Some("Dirty Series".to_owned()), cx);
+        });
+        cx.run_until_parked();
+
+        assert!(!vcx.simulate_close(), "dirty window close must block");
+        settle_dialog(&mut vcx, cx);
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the confirm card is drawn");
+        assert!(
+            shell.read_with(cx, |shell, _cx| shell.close_pending().is_some()),
+            "the confirm dialog is up before the press"
+        );
+
+        // The dim layer below the card (above it is the non-cancelling
+        // title strip, like Iced's title_dim).
+        let below = gpui_kit::point(surface.center().x, surface.bottom() + gpui_kit::px(40.));
+        vcx.simulate_mouse_down(below, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        settle_dialog(&mut vcx, cx);
+
+        assert_eq!(
+            shell.read_with(cx, |shell, _cx| shell.pending_close_tab()),
+            None,
+            "a backdrop press cancels like Iced's TabCloseCancel"
         );
         assert_eq!(
             shell.read_with(cx, |shell, _cx| shell.document_tab_count()),

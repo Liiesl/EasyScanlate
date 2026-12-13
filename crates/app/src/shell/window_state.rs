@@ -30,9 +30,9 @@
 //! taskbar/dock excluded) of the monitor it overlaps most; a rect
 //! overlapping no monitor (disconnected/off-screen) falls back to
 //! centered on the primary visible rect (listed first). No visible
-//! rects or an invalid stored rect yields `None`, and the caller
-//! leaves `WindowOptions.window_bounds` unset so the platform
-//! picks its centered default.
+//! rects or an invalid stored rect yields `None`; the window then
+//! opens at the legacy Iced first-run size (SH-07, #328): 1024x600
+//! centered on the primary display, not GPUI's 1536x1095 default.
 
 use std::path::{Path, PathBuf};
 
@@ -220,9 +220,24 @@ pub(crate) fn restore_bounds(
     })
 }
 
+/// The legacy Iced first-run window size (`src/main.rs:284-286`),
+/// in logical pixels.
+const FIRST_RUN_SIZE: Size<Pixels> = size(px(1024.0), px(600.0));
+
+/// First-run placement (SH-07, #328): the legacy 1024x600 size
+/// centered on the primary display (`visible[0]`, the
+/// `visible_bounds` contract), shrunk to fit a smaller display.
+/// With no usable display the size is kept at the origin.
+pub(crate) fn first_run_bounds(visible: &[Bounds<Pixels>]) -> WindowBounds {
+    WindowBounds::Windowed(match visible.first() {
+        Some(display) => Bounds::centered_at(display.center(), FIRST_RUN_SIZE.min(&display.size)),
+        None => Bounds::new(point(px(0.0), px(0.0)), FIRST_RUN_SIZE),
+    })
+}
+
 /// Every display's visible bounds (taskbar/dock excluded), primary
 /// first and deduplicated: the `visible[0]` fallback contract of
-/// `restore_bounds` relies on that order.
+/// `restore_bounds` and `first_run_bounds` relies on that order.
 pub(crate) fn visible_bounds(cx: &App) -> Vec<Bounds<Pixels>> {
     let mut visible: Vec<Bounds<Pixels>> = Vec::new();
     if let Some(primary) = cx.primary_display() {
@@ -290,12 +305,20 @@ pub(crate) fn persist_window_bounds(window: &Window) {
     }
 }
 
-/// Stored bounds restored against current displays: the value
-/// bootstrap assigns to `WindowOptions.window_bounds` before
-/// opening the one window. `None` keeps the platform default.
+/// Stored bounds restored against current displays. `None` when
+/// the store has no usable placement; `initial_window_bounds`
+/// then falls back to the legacy first-run size.
 pub(crate) fn restored_window_bounds(cx: &App) -> Option<WindowBounds> {
     let stored = load()?;
     restore_bounds(&stored, &visible_bounds(cx))
+}
+
+/// The `WindowOptions.window_bounds` bootstrap assigns before
+/// opening the one window: a restored placement when the store has
+/// one, otherwise the legacy 1024x600 first-run bounds (SH-07,
+/// #328).
+pub(crate) fn initial_window_bounds(cx: &App) -> WindowBounds {
+    restored_window_bounds(cx).unwrap_or_else(|| first_run_bounds(&visible_bounds(cx)))
 }
 
 #[cfg(test)]
@@ -308,8 +331,8 @@ mod tests {
     use gpui_kit::{Bounds, Pixels, WindowBounds, point, px, size};
 
     use super::{
-        FILE_NAME, StoredWindowBounds, capture, load_from_path, restore_bounds, save_to_path,
-        window_state_path_for_config_path,
+        FILE_NAME, StoredWindowBounds, capture, first_run_bounds, load_from_path, restore_bounds,
+        save_to_path, window_state_path_for_config_path,
     };
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
@@ -448,6 +471,36 @@ mod tests {
         assert_eq!(
             restore_bounds(&stored(10.0, 10.0, 800.0, 600.0), &[bounds(0.0, 0.0, 0.0, 0.0)]),
             None
+        );
+    }
+
+    #[test]
+    fn first_run_bounds_center_the_legacy_size() {
+        // SH-07 (#328): Iced opened at 1024x600; GPUI's platform
+        // default was 1536x1095.
+        assert_eq!(
+            first_run_bounds(&[bounds(0.0, 0.0, 1920.0, 1080.0)]),
+            WindowBounds::Windowed(bounds(448.0, 240.0, 1024.0, 600.0)),
+            "1024x600 centered on the primary display"
+        );
+        // A smaller display shrinks the window to fit.
+        assert_eq!(
+            first_run_bounds(&[bounds(0.0, 0.0, 800.0, 500.0)]),
+            WindowBounds::Windowed(bounds(0.0, 0.0, 800.0, 500.0))
+        );
+        // Primary first, even when its origin is not global (0, 0).
+        assert_eq!(
+            first_run_bounds(&[
+                bounds(100.0, 50.0, 1920.0, 1080.0),
+                bounds(2020.0, 50.0, 1920.0, 1080.0),
+            ]),
+            WindowBounds::Windowed(bounds(548.0, 290.0, 1024.0, 600.0)),
+            "centered on the first (primary) visible rect"
+        );
+        // No display: the legacy size is kept at the origin.
+        assert_eq!(
+            first_run_bounds(&[]),
+            WindowBounds::Windowed(bounds(0.0, 0.0, 1024.0, 600.0))
         );
     }
 

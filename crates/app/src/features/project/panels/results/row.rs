@@ -6,9 +6,13 @@
 //! selection, and the size table; each frame it hands the
 //! current row data to a fresh EntryRow and discards it
 //! (gpui-guide coding-guides: RenderOnce for value-like
-//! elements). The row itself owns no state beyond the press
-//! handler the panel supplies: clicks report back to the
-//! panel entity, which alone decides what a press means.
+//! elements). The row itself owns no state beyond the
+//! handlers the panel supplies: clicks report back to the
+//! panel entity, which alone decides what a press means. The
+//! Edit-mode current box also carries the legacy single-press
+//! edit handler, so one click starts the panel editor like
+//! Iced's `PanelEntryEdit` (RES-07, #384); the rest of the
+//! row still only selects.
 //!
 //! Stable identity (issue #125 acceptance, guide: Stable
 //! identity): the element id is the ("entry-row", EntryId)
@@ -50,6 +54,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::Theme;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
@@ -68,8 +73,9 @@ const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 14.0;
 /// Gap between a row's text content and its action buttons.
 const CONTENT_GAP: f32 = 8.0;
-/// Gap between the profile label and its shaded text box.
-const COLUMN_GAP: f32 = 4.0;
+/// Gap between the profile label and its shaded text box (Iced's
+/// 2px column spacing, scale::s(2.0)).
+const COLUMN_GAP: f32 = 2.0;
 /// Padding inside the shaded text box.
 const BOX_PAD: f32 = 6.0;
 /// Profile label font size.
@@ -91,6 +97,15 @@ pub(crate) const LIST_GAP: f32 = 8.0;
 /// activation logic. The row decides nothing about what a
 /// press means.
 pub(crate) type EntryMouseDownHandler =
+    Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
+
+/// Edit report contract for the Edit-mode current box: the
+/// Iced row wrapped its text box in a press handler
+/// (`UiEvent::PanelEntryEdit`), so one left press opens the
+/// panel editor; the panel owns what the press means
+/// (RES-07, #384). Translate mode's read-only boxes get no
+/// such handler.
+pub(crate) type EntryEditHandler =
     Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// Per-row retranslate button contract (the panel's payload + run
@@ -129,6 +144,23 @@ pub(crate) fn entry_content_selector(id: EntryId) -> String {
     format!("entry-content-{}", id.0)
 }
 
+/// Stable debug selector for the Edit-mode current box (the
+/// shaded text area the legacy current-box press opened the
+/// editor from, RES-07 #384). It is separate from the column
+/// selector so an interaction test can press the box without
+/// touching the profile label above it.
+pub(crate) fn entry_text_box_selector(id: EntryId) -> String {
+    format!("entry-text-{}", id.0)
+}
+
+/// Stable debug selector for a row's profile label (the line
+/// above the shaded text box). The Edit-mode column carries it so
+/// the RES-08 layout test can pin Iced's 2px label-to-box gap
+/// without measuring the whole content column.
+pub(crate) fn entry_label_selector(id: EntryId) -> String {
+    format!("entry-label-{}", id.0)
+}
+
 /// A design size in pixels at the window's current rem size.
 pub(super) fn design_px(base: f32, rem: Pixels) -> Pixels {
     design_rems(base).to_pixels(rem)
@@ -137,6 +169,15 @@ pub(super) fn design_px(base: f32, rem: Pixels) -> Pixels {
 /// The gap the list leaves between rows at `rem`.
 pub(crate) fn row_gap(rem: Pixels) -> Pixels {
     design_px(LIST_GAP, rem)
+}
+
+/// Colour of a row's profile label: Iced paints it with `MUTED_FG`
+/// whether or not the row is selected (`ui/src/panel/results.rs`),
+/// so selection must never brighten it. Only the text inside the
+/// box follows the selection. The render and the RES-08 test read
+/// this one function (issue #385).
+pub(super) fn profile_label_color(theme: &Theme) -> Hsla {
+    theme.muted_foreground
 }
 
 /// Line height GPUI gives text at `font_size`, converted exactly
@@ -385,6 +426,7 @@ pub(crate) struct EntryRow {
     selected: bool,
     height: Pixels,
     on_mouse_down: EntryMouseDownHandler,
+    on_edit: EntryEditHandler,
     on_retranslate: EntryRetranslateHandler,
     on_delete: EntryDeleteHandler,
     retranslate_enabled: bool,
@@ -397,6 +439,7 @@ impl EntryRow {
         selected: bool,
         height: Pixels,
         on_mouse_down: EntryMouseDownHandler,
+        on_edit: EntryEditHandler,
         on_retranslate: EntryRetranslateHandler,
         on_delete: EntryDeleteHandler,
         retranslate_enabled: bool,
@@ -406,6 +449,7 @@ impl EntryRow {
             selected,
             height,
             on_mouse_down,
+            on_edit,
             on_retranslate,
             on_delete,
             retranslate_enabled,
@@ -417,15 +461,15 @@ impl RenderOnce for EntryRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let on_mouse_down = self.on_mouse_down.clone();
+        let on_edit = self.on_edit.clone();
         let on_retranslate = self.on_retranslate.clone();
         let on_delete = self.on_delete.clone();
         let id = self.data.id;
         let selector = entry_row_selector(id);
-        let label_color = if self.selected {
-            theme.accent_foreground
-        } else {
-            theme.muted_foreground
-        };
+        // Iced keeps the profile label MUTED_FG on the selected
+        // row too; only the text inside the box brightens
+        // (RES-08, #385).
+        let label_color = profile_label_color(theme);
         let text_color = if self.selected {
             theme.accent_foreground
         } else {
@@ -468,25 +512,36 @@ impl RenderOnce for EntryRow {
                 .overflow_hidden()
                 .child(text)
         };
-        let column = |name: SharedString, text: SharedString| {
+        let column = |name: SharedString, box_: Div, label_selector: Option<String>| {
+            let mut label = div()
+                .text_size(design_rems(LABEL_SIZE))
+                .text_color(label_color)
+                .child(name);
+            if let Some(selector) = label_selector {
+                label = label.debug_selector(move || selector.clone());
+            }
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(design_rems(COLUMN_GAP))
-                .child(
-                    div()
-                        .text_size(design_rems(LABEL_SIZE))
-                        .text_color(label_color)
-                        .child(name),
-                )
-                .child(text_box(text))
+                .child(label)
+                .child(box_)
         };
         let content = match &self.data.content {
             EntryRowContent::Edit { profile_name, text } => {
                 let content_selector = entry_content_selector(id);
-                column(profile_name.clone(), text.clone())
+                let box_selector = entry_text_box_selector(id);
+                // The current box carries the legacy press handler
+                // that opens the panel editor (RES-07, #384).
+                let box_ = text_box(text.clone())
+                    .debug_selector(move || box_selector.clone())
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        on_edit(event, window, cx)
+                    });
+                let label_selector = entry_label_selector(id);
+                column(profile_name.clone(), box_, Some(label_selector))
                     .debug_selector(move || content_selector.clone())
             }
             EntryRowContent::Translate { base, target } => {
@@ -501,11 +556,11 @@ impl RenderOnce for EntryRow {
                     .gap(design_rems(TRANSLATE_COLUMN_GAP))
                     .debug_selector(move || row_selector.clone())
                     .child(
-                        column(base.name.clone(), base.text.clone())
+                        column(base.name.clone(), text_box(base.text.clone()), None)
                             .debug_selector(move || base_selector.clone()),
                     )
                     .child(
-                        column(target.name.clone(), target.text.clone())
+                        column(target.name.clone(), text_box(target.text.clone()), None)
                             .debug_selector(move || target_selector.clone()),
                     )
             }
@@ -546,13 +601,20 @@ impl RenderOnce for EntryRow {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use easyscanlate_model::EntryId;
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, px,
     };
 
     use super::{
-        EntryRowColumn, EntryRowData, entry_content_selector, entry_row_selector, row_height,
+        EntryDeleteHandler, EntryEditHandler, EntryMouseDownHandler, EntryRetranslateHandler,
+        EntryRow, EntryRowColumn, EntryRowData, entry_content_selector, entry_label_selector,
+        entry_row_selector, entry_text_box_selector, profile_label_color, row_height,
         wrapped_line_count,
     };
 
@@ -569,6 +631,38 @@ mod tests {
     fn host(cx: &mut TestAppContext) -> VisualTestContext {
         let (_host, vcx) = cx.add_window_view(|_, _| Host);
         vcx.clone()
+    }
+
+    /// Draws one real EntryRow each frame, so layout tests measure
+    /// the same element the panel paints.
+    struct RowProbe {
+        data: EntryRowData,
+        selected: bool,
+    }
+
+    impl Render for RowProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let noop_mouse: EntryMouseDownHandler = Rc::new(|_, _, _| {});
+            let noop_edit: EntryEditHandler = Rc::new(|_, _, _| {});
+            let noop_retranslate: EntryRetranslateHandler = Rc::new(|_, _, _| {});
+            let noop_delete: EntryDeleteHandler = Rc::new(|_, _, _| {});
+            div().w(px(420.0)).child(EntryRow::new(
+                self.data.clone(),
+                self.selected,
+                px(240.0),
+                noop_mouse,
+                noop_edit,
+                noop_retranslate,
+                noop_delete,
+                false,
+            ))
+        }
+    }
+
+    /// `debug_bounds` needs a `'static` selector; row selectors are
+    /// runtime strings, so tests leak one per assertion.
+    fn leak(selector: String) -> &'static str {
+        Box::leak(selector.into_boxed_str())
     }
 
     /// Issue #377: wrapping is measured by the text system at the
@@ -630,6 +724,60 @@ mod tests {
                 "zoomed rem re-measures taller"
             );
         });
+    }
+
+    /// RES-08 (#385): Iced spaced the profile label 2 design px
+    /// above its shaded box (the column's `scale::s(2.0)` spacing,
+    /// ui/src/panel/results.rs:186-201) and kept the label on
+    /// MUTED_FG on the selected row too. The port used 4px and
+    /// brightened the label with the selection. The drawn row keeps
+    /// the 2px gap (rem-scaled) and selection never reaches the
+    /// label colour.
+    #[gpui_kit::test]
+    fn profile_label_sits_two_px_above_its_box_and_stays_muted(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        let data = EntryRowData::edit(EntryId(1), "Default".into(), "short");
+        let (_probe, mut vcx) = cx.add_window_view(|_, _| RowProbe {
+            data,
+            selected: true,
+        });
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| window.render_frame(cx));
+            vcx.run_until_parked();
+        };
+        let gap_at = |vcx: &mut VisualTestContext, rem: f32| {
+            vcx.update(|window, _cx| window.set_rem_size(px(rem)));
+            draw(vcx);
+            draw(vcx);
+            let label = vcx
+                .debug_bounds(leak(entry_label_selector(EntryId(1))))
+                .expect("profile label drawn");
+            let box_ = vcx
+                .debug_bounds(leak(entry_text_box_selector(EntryId(1))))
+                .expect("text box drawn");
+            f32::from(box_.top() - label.bottom())
+        };
+        let base = gap_at(&mut vcx, 12.0);
+        assert!(
+            (base - 2.0).abs() <= 0.5,
+            "Iced's 2px label-to-box gap at the 12pt base: {base}"
+        );
+        let zoomed = gap_at(&mut vcx, 24.0);
+        assert!(
+            (zoomed - 4.0).abs() <= 0.5,
+            "the label gap tracks the rem zoom: {zoomed}"
+        );
+
+        let (label, muted, bright) = cx.update(|cx| {
+            let theme = cx.theme();
+            (
+                profile_label_color(theme),
+                theme.muted_foreground,
+                theme.accent_foreground,
+            )
+        });
+        assert_eq!(label, muted, "the profile label keeps the muted role");
+        assert_ne!(label, bright, "selection never brightens the label");
     }
 
     #[test]

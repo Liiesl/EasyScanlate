@@ -12,11 +12,17 @@
 //! path, so late blur/enter events after close are no-ops.
 //!
 //! Open gestures (transitional seam, #125/#131):
-//! - Double-clicking a row selects it, emits the #125
+//! - Double-clicking a row selects it and emits the #125
 //!   EntryActivated event (unchanged; the editor does not
 //!   consume it yet, and the future overlay editor owns
-//!   the double-click in the viewer), and opens the panel
-//!   session for that entry.
+//!   the double-click in the viewer). It no longer opens the
+//!   panel session: Iced's results row only selected, and
+//!   the panel editor opens from the current box instead
+//!   (RES-07, #384).
+//! - A single left press on the Edit-mode current box opens
+//!   the panel session for that entry, matching the Iced
+//!   `PanelEntryEdit` press (RES-07, #384); the same press
+//!   selects the entry and stops before the row handler.
 //! - Programmatic start_panel_edit is the seam the per-row
 //!   edit button (#130) and editor rename affordances will
 //!   use; it selects the entry first (legacy panel-edit
@@ -341,7 +347,10 @@ pub(super) fn render_edit_row(
         .child(
             div()
                 .text_size(TEXT_SMALL)
-                .text_color(theme.accent_foreground)
+                // Iced's panel editor keeps the profile label on
+                // MUTED_FG while the row is edited; only the
+                // textarea content is bright (RES-08, #385).
+                .text_color(theme.muted_foreground)
                 .child(profile_name),
         )
         .child(
@@ -361,11 +370,14 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Entity, Focusable, Modifiers, MouseButton, TestAppContext,
-        VisualTestContext,
+        VisualTestContext, point, px,
     };
 
     use super::panel_edit_selector;
-    use super::super::{ResultsPanel, ResultsPanelMode};
+    use super::super::{
+        ResultsPanel, ResultsPanelMode, entry_base_column_selector, entry_row_selector,
+        entry_text_box_selector,
+    };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
 
@@ -454,6 +466,12 @@ mod tests {
         panel: &Entity<ResultsPanel>,
     ) -> Option<EntryId> {
         panel.update(cx, |panel, _cx| panel.editing_entry())
+    }
+
+    /// `debug_bounds` needs a `'static` selector; row selectors are
+    /// runtime strings, so tests leak one per assertion.
+    fn debug_selector_static(selector: String) -> &'static str {
+        Box::leak(selector.into_boxed_str())
     }
 
     /// Acceptance: panel edit opens with the current text
@@ -572,6 +590,97 @@ mod tests {
         assert_eq!(editing(cx, &panel), Some(ids[0]), "session survives editor clicks");
         let value = state.update(cx, |state, _cx| state.value().to_string());
         assert_eq!(value, "still editing", "draft survives editor clicks");
+    }
+
+    /// RES-07 (#384): the Iced Edit-mode current box opened the
+    /// editor on a single press (`UiEvent::PanelEntryEdit`).
+    /// The GPUI row keeps that gesture: one left press on the
+    /// text box starts the panel session and selects the entry,
+    /// while a press on the rest of the row only selects.
+    #[gpui_kit::test]
+    fn single_press_on_the_edit_text_box_opens_the_editor(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        draw(&mut vcx);
+        draw(&mut vcx);
+
+        // Row padding, outside the current box: select only.
+        let row = vcx
+            .debug_bounds(debug_selector_static(entry_row_selector(ids[1])))
+            .expect("second row drawn");
+        let padding = point(row.origin.x + px(2.0), row.center().y);
+        vcx.simulate_mouse_down(padding, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(padding, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        draw(&mut vcx);
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_entry()),
+            Some(ids[1]),
+            "a row press still selects"
+        );
+        assert_eq!(
+            editing(cx, &panel),
+            None,
+            "a press outside the current box does not edit"
+        );
+
+        // The current box itself: one press opens the editor.
+        let text_box = vcx
+            .debug_bounds(debug_selector_static(entry_text_box_selector(ids[0])))
+            .expect("Edit-mode current box drawn");
+        vcx.simulate_mouse_down(text_box.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(text_box.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(
+            editing(cx, &panel),
+            Some(ids[0]),
+            "one press on the current box opens the editor"
+        );
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_entry()),
+            Some(ids[0]),
+            "opening the editor selects the entry"
+        );
+        let state = edit_state(cx, &panel);
+        let value = state.update(cx, |state, _cx| state.value().to_string());
+        assert_eq!(value, "alpha", "seeded from the entry's display text");
+        assert!(
+            editor_focused(&mut vcx, &state),
+            "focus moved into the editor"
+        );
+    }
+
+    /// RES-07 (#384): Translate mode forbids editing (Iced only
+    /// selects there), so its read-only base/target boxes carry
+    /// no edit press.
+    #[gpui_kit::test]
+    fn translate_text_boxes_only_select(cx: &mut TestAppContext) {
+        let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        vcx.update(|window, _cx| window.set_rem_size(px(12.0)));
+        panel.update(cx, |panel, cx| {
+            panel.set_mode(ResultsPanelMode::Translate, cx);
+        });
+        draw(&mut vcx);
+        draw(&mut vcx);
+
+        let base = vcx
+            .debug_bounds(debug_selector_static(entry_base_column_selector(ids[0])))
+            .expect("Translate-mode base column drawn");
+        vcx.simulate_mouse_down(base.center(), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(base.center(), MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(editing(cx, &panel), None, "Translate mode never edits");
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.selected_entry()),
+            Some(ids[0]),
+            "the Translate row press still selects"
+        );
     }
 
     /// An unchanged draft commits silently: no model write

@@ -208,6 +208,24 @@ impl ViewerState {
         changed
     }
 
+    /// Jump to the content start (P8 visual VW-05, legacy overlay
+    /// GoTop: target offset 0). Returns whether the offset moved.
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) -> bool {
+        let before = self.scroll_offset_y;
+        self.set_scroll_offset_y(px(0.0), cx);
+        self.scroll_offset_y != before
+    }
+
+    /// Jump to the content end (P8 visual VW-05, legacy overlay
+    /// GoBottom: target offset content_height - viewport_height,
+    /// clamped when the content fits). Returns whether it moved.
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) -> bool {
+        let max = scroll::max_offset(self.content_height, self.viewport_height());
+        let before = self.scroll_offset_y;
+        self.set_scroll_offset_y(max, cx);
+        self.scroll_offset_y != before
+    }
+
     /// Current normalised centre anchor: computed from the
     /// last measurement when its geometry is valid, else
     /// the last valid anchor (or 0.0 before any measurement).
@@ -792,5 +810,49 @@ mod tests {
             state.resolve_offset_for_measurement(px(0.0), frame, px(2000.0), px(16.0))
         });
         assert_eq!(offset, px(950.0));
+    }
+
+    /// Acceptance (VW-05): the overlay Up/Down quick actions jump to the
+    /// content ends (legacy GoTop target 0 and GoBottom target
+    /// content_height - viewport_height), not by one viewport.
+    #[gpui_kit::test]
+    fn quick_actions_jump_to_content_ends(cx: &mut TestAppContext) {
+        cx.update(init_app);
+        let frame = bounds(400.0, 200.0);
+        let state = cx.new(|_| ViewerState::new());
+        state.update(cx, |state, _cx| {
+            state.resolve_offset_for_measurement(px(400.0), frame, px(2000.0), px(16.0));
+        });
+
+        let moved = state.update(cx, |state, cx| state.scroll_to_top(cx));
+        assert!(moved, "Up moves a scrolled viewer to the top");
+        assert_eq!(
+            state.read_with(cx, |state, _cx| state.scroll_offset_y()),
+            px(0.0)
+        );
+
+        let moved = state.update(cx, |state, cx| state.scroll_to_bottom(cx));
+        assert!(moved, "Down moves to the clamped content end");
+        assert_eq!(
+            state.read_with(cx, |state, _cx| state.scroll_offset_y()),
+            px(1800.0),
+            "the end is content 2000 minus viewport 200, not one page"
+        );
+
+        // Already at the end: no notification-worthy change.
+        let moved = state.update(cx, |state, cx| state.scroll_to_bottom(cx));
+        assert!(!moved);
+
+        // Content that fits keeps the legal offset 0.
+        let fits = cx.new(|_| ViewerState::new());
+        fits.update(cx, |state, _cx| {
+            state.resolve_offset_for_measurement(px(0.0), frame, px(100.0), px(16.0));
+        });
+        let moved = fits.update(cx, |state, cx| state.scroll_to_bottom(cx));
+        assert!(!moved);
+        assert_eq!(
+            fits.read_with(cx, |state, _cx| state.scroll_offset_y()),
+            px(0.0)
+        );
     }
 }

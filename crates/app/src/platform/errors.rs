@@ -8,17 +8,20 @@
 //! contract on the Root dialog layer instead of 'rfd':
 //!
 //! - [`show_error_dialog`] / [`show_error_dialog_with_retry`]
-//!   open one Root-hosted dialog (the same 'window.open_dialog'
-//!   primitive the shell close guard in 'shell/close_guard.rs'
-//!   uses -- no second dialog system, and the Root scrim
-//!   replaces the legacy screenshot blur per ADR-0001 D1) with
-//!   a 'Copy details' Clipboard button, an optional retry
-//!   button, and OK.
+//!   open one Root-hosted AlertDialog ('window.open_alert_dialog',
+//!   the same Root dialog layer the shell close guard in
+//!   'shell/close_guard.rs' uses -- no second dialog system, and
+//!   the Root scrim replaces the legacy screenshot blur per
+//!   ADR-0001 D1) with a normal 'Copy details' dialog button (the
+//!   legacy TaskDialog weight, DL-09), an optional retry button,
+//!   and OK. The header's error glyph restores the legacy native
+//!   'MessageLevel::Error' icon (`src/app/error.rs:63-67`, DL-07).
 //! - Nothing touches the clipboard until Copy is pressed; the
 //!   copied text is the full untruncated
 //!   'title / message / details' ([`ErrorDialogSpec::copy_text`]),
-//!   while the dialog body caps at 'MAX_DIALOG_CHARS' with a
-//!   truncation note (legacy wording, ASCII-dashed).
+//!   while the dialog body caps the legacy long-form section at
+//!   'MAX_DIALOG_CHARS' with the legacy truncation note (em dash,
+//!   curly quotes and ellipsis).
 //! - 'rfd' TaskDialog remains only in the pre-window crash
 //!   path ('crate::crash'); there is no 'rfd' message dialog in
 //!   any window. Non-blocking notices (status lines, Root
@@ -26,12 +29,12 @@
 //!   service is for terminal/user-blocking failures only, the
 //!   same gate legacy 'error::show' documented.
 //!
-//! The builder passed to 'open_dialog' is cheap and
+//! The builder passed to 'open_alert_dialog' is cheap and
 //! idempotent (dialog guide): it clones two 'Rc' handles and
-//! recomputes the two display strings from the immutable
-//! spec on every rebuild; the one side effect (the '[error]'
-//! stderr line) happens once in the 'show_*' entry points,
-//! never inside the builder.
+//! recomputes the two display strings (and the themed glyph)
+//! from the immutable spec on every rebuild; the one side
+//! effect (the '[error]' stderr line) happens once in the
+//! 'show_*' entry points, never inside the builder.
 
 use std::rc::Rc;
 
@@ -40,17 +43,20 @@ use std::rc::Rc;
 // builtin '#[test]' on the pure tests below (CI run 48946767743:
 // "recursion limit reached while expanding `#[test]`"). Files
 // mixing plain and gpui tests import explicitly (io.rs precedent).
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::{DialogFooter, DialogId};
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::{
-    AnyWindowHandle, App, InteractiveElement as _, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
+    AnyWindowHandle, App, ClipboardItem, InteractiveElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, px,
 };
 
 /// Debug selector wrapping the dialog body text.
 pub(crate) const ERROR_MESSAGE_SELECTOR: &str = "platform-error-message";
+/// Debug selector wrapping the legacy error glyph.
+pub(crate) const ERROR_ICON_SELECTOR: &str = "platform-error-icon";
 /// Debug selector wrapping the Copy details control.
 pub(crate) const ERROR_COPY_SELECTOR: &str = "platform-error-copy";
 /// Debug selector on the Retry button.
@@ -59,7 +65,7 @@ pub(crate) const ERROR_RETRY_SELECTOR: &str = "platform-error-retry";
 pub(crate) const ERROR_OK_SELECTOR: &str = "platform-error-ok";
 
 const COPY_LABEL: &str = "Copy details";
-/// Dialog body cap, mirroring legacy 'error::MAX_DIALOG_CHARS'
+/// Long-form body cap, mirroring legacy 'error::MAX_DIALOG_CHARS'
 /// (and the crash reporter's own cap in 'crate::crash'). The
 /// full text is never cut -- only the on-screen body is.
 const MAX_DIALOG_CHARS: usize = 900;
@@ -128,32 +134,44 @@ impl ErrorDialogSpec {
         }
     }
 
-    /// On-screen body: message (then details), capped at
-    /// 'MAX_DIALOG_CHARS' with the legacy truncation note
-    /// pointing at Copy. The title is already in the dialog
-    /// title bar, so it only appears here when message and
-    /// details are both blank.
+    /// On-screen body: the short message line, then details.
+    ///
+    /// The cap and the truncation note cover the legacy long-form
+    /// text only -- 'details' when present, else the message -- so
+    /// the message section this API adds ahead of it cannot eat
+    /// into the 900-char budget (DL-09). The title is already in
+    /// the dialog title bar, so it only appears here when message
+    /// and details are both blank.
     pub(crate) fn dialog_body(&self) -> String {
-        let mut parts: Vec<&str> = Vec::new();
-        if !self.message.trim().is_empty() {
-            parts.push(&self.message);
+        let message = &self.message;
+        match &self.details {
+            Some(details) => {
+                let details = capped_section(details);
+                if message.trim().is_empty() {
+                    details
+                } else {
+                    format!("{message}\n\n{details}")
+                }
+            }
+            None if !message.trim().is_empty() => capped_section(message),
+            None => self.title.to_string(),
         }
-        if let Some(details) = &self.details {
-            parts.push(details);
-        }
-        let base = if parts.is_empty() {
-            self.title.to_string()
-        } else {
-            parts.join("\n\n")
-        };
-        if base.chars().count() <= MAX_DIALOG_CHARS {
-            return base;
-        }
-        format!(
-            "{}\n\nTruncated - \"{COPY_LABEL}\" has the rest.",
-            truncate_chars(&base, MAX_DIALOG_CHARS)
-        )
     }
+}
+
+/// Cap one long-form section at 'MAX_DIALOG_CHARS' and append the
+/// legacy truncation note; short sections pass through verbatim.
+/// The note sits outside the cap, exactly like legacy
+/// 'error::dialog_body' (so a barely-over-limit section can exceed
+/// the cap by the note's length).
+fn capped_section(section: &str) -> String {
+    if section.chars().count() <= MAX_DIALOG_CHARS {
+        return section.to_string();
+    }
+    format!(
+        "{}\n\nTruncated — “{COPY_LABEL}” has the rest.",
+        truncate_chars(section, MAX_DIALOG_CHARS)
+    )
 }
 
 /// The optional retry action: a button label plus the work to
@@ -184,7 +202,7 @@ impl ErrorRetry {
 /// Root layer and return its dialog id. Call from a
 /// window-holding context ('&mut Window' + '&mut App'), never
 /// from render: a Root-less window would panic in
-/// 'open_dialog' (the shell close-guard precedent).
+/// 'open_alert_dialog' (the shell close-guard precedent).
 pub(crate) fn show_error_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -305,18 +323,40 @@ fn show_error_impl(
 ) -> DialogId {
     let spec_for_builder = spec.clone();
     let retry_for_builder = retry.clone();
-    window.open_dialog(cx, move |dlg, _window, _cx| {
+    window.open_alert_dialog(cx, move |alert, _window, cx| {
         let body = spec_for_builder.dialog_body();
         let copy_text = spec_for_builder.copy_text();
+        // DL-07: legacy 'rfd::MessageDialog' drew the native error
+        // glyph ('.set_level(rfd::MessageLevel::Error)',
+        // 'src/app/error.rs:63-67'); AlertDialog carries it in the
+        // header with the theme's danger tint.
+        let error_icon = div()
+            .debug_selector(|| ERROR_ICON_SELECTOR.to_string())
+            .child(
+                Icon::new(IconName::CircleX)
+                    .with_size(px(32.))
+                    .text_color(cx.theme().danger),
+            );
+        // DL-09: legacy 'OkCancelCustom' drew 'Copy details' as a
+        // normal TaskDialog button beside OK. The kit Clipboard is
+        // hard-wired to a small ghost icon chip, so the copy action
+        // lives on a plain dialog button of the same weight as the
+        // footer's other actions (no icon, exactly like legacy).
+        let copy_on_click = copy_text.clone();
         let mut footer = DialogFooter::new()
             .child(
                 div()
                     .debug_selector(|| ERROR_COPY_SELECTOR.to_string())
                     .child(
-                        Clipboard::new("platform-error-copy-details")
+                        Button::new("platform-error-copy-details")
                             .label(COPY_LABEL)
-                            .value(copy_text)
-                            .on_copied(|_value, window, cx| {
+                            .on_click(move |_event: &gpui_kit::ClickEvent,
+                                window: &mut Window,
+                                cx: &mut App| {
+                                cx.stop_propagation();
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_on_click.clone(),
+                                ));
                                 window.push_notification("Error details copied", cx);
                             }),
                     ),
@@ -352,10 +392,11 @@ fn show_error_impl(
             .gap_3()
             .debug_selector(|| ERROR_MESSAGE_SELECTOR.to_string())
             .child(body);
-        dlg.title(spec_for_builder.title.clone())
-            .w(px(480.))
+        alert
+            .icon(error_icon)
+            .title(spec_for_builder.title.clone())
+            .width(px(480.))
             .centered()
-            .overlay_closable(false)
             .close_button(false)
             .child(content)
             .footer(footer)
@@ -368,8 +409,8 @@ fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
-    let truncated: String = s.chars().take(max.saturating_sub(3)).collect();
-    format!("{truncated}...")
+    let truncated: String = s.chars().take(max.saturating_sub(1)).collect();
+    format!("{truncated}…")
 }
 
 #[cfg(test)]
@@ -417,16 +458,56 @@ mod tests {
     #[test]
     fn dialog_body_caps_long_details_and_points_at_copy() {
         let body = spec_with_long_details().dialog_body();
-        assert!(body.starts_with("The load failed."), "got: {body}");
-        assert!(!body.contains(&"x".repeat(1000)), "body must be capped");
         assert!(
-            body.contains("Truncated - \"Copy details\" has the rest."),
-            "got: {body}"
+            body.starts_with("The load failed.\n\ndetails-"),
+            "the message line stays whole and leads the details: {body}"
         );
+        assert!(!body.contains(&"x".repeat(1000)), "details must be capped");
         assert!(
-            body.chars().count() <= MAX_DIALOG_CHARS + 48,
-            "body too long: {}",
-            body.chars().count()
+            body.ends_with("Truncated — “Copy details” has the rest."),
+            "legacy note wording: {body}"
+        );
+        let (shown, _note) = body
+            .split_once("\n\nTruncated")
+            .expect("the note follows a blank line");
+        assert_eq!(
+            shown.chars().count(),
+            "The load failed.".chars().count() + 2 + MAX_DIALOG_CHARS,
+            "the cut keeps exactly MAX_DIALOG_CHARS chars after the whole message"
+        );
+        assert!(shown.ends_with('…'), "the cut ends with the legacy ellipsis");
+    }
+
+    #[test]
+    fn details_cap_excludes_the_added_message_line() {
+        // DL-09: the message section is new next to legacy's
+        // details body, so it must not consume the 900-char
+        // long-form budget.
+        let message = "m".repeat(MAX_DIALOG_CHARS + 120);
+        let spec = ErrorDialogSpec::new("Title", message.clone())
+            .with_details("C:/book.mmtl");
+        let body = spec.dialog_body();
+        assert!(body.starts_with(&message), "the message line stays whole");
+        assert!(
+            body.ends_with("\n\nC:/book.mmtl"),
+            "short details stay whole: {body}"
+        );
+        assert!(!body.contains("Truncated"), "nothing was cut: {body}");
+    }
+
+    #[test]
+    fn message_only_bodies_keep_the_legacy_cap() {
+        // Without a details section the message is the legacy body,
+        // so the cap and note still apply exactly like Iced.
+        let spec = ErrorDialogSpec::new("Title", "z".repeat(MAX_DIALOG_CHARS + 10));
+        let body = spec.dialog_body();
+        assert!(body.ends_with("…\n\nTruncated — “Copy details” has the rest."));
+        assert_eq!(
+            body.chars().count(),
+            MAX_DIALOG_CHARS
+                + "\n\nTruncated — “Copy details” has the rest."
+                    .chars()
+                    .count()
         );
     }
 
@@ -465,7 +546,7 @@ mod tests {
 
     /// Open the host in a real kit window (Root present):
     /// 'add_window_view' windows have no Root layer, so
-    /// 'open_dialog' panics there (shell close-dialog test
+    /// 'open_alert_dialog' panics there (shell close-dialog test
     /// precedent).
     fn open_host(cx: &mut TestAppContext) -> VisualTestContext {
         use gpui_kit::WindowOptions;
@@ -522,6 +603,25 @@ mod tests {
         let ok = vcx
             .debug_bounds(ERROR_OK_SELECTOR)
             .expect("OK button is drawn");
+        // DL-07: the legacy native error glyph is drawn in the
+        // AlertDialog header, ahead of the body and at the same
+        // leading edge.
+        let icon = vcx
+            .debug_bounds(ERROR_ICON_SELECTOR)
+            .expect("error glyph is drawn");
+        assert!(
+            (f32::from(icon.size.width) - 32.0).abs() <= 0.5
+                && (f32::from(icon.size.height) - 32.0).abs() <= 0.5,
+            "the glyph keeps its 32px box: {icon:?}"
+        );
+        assert!(
+            (icon.left() - body.left()).abs() <= px(1.),
+            "the glyph sits on the body's leading edge: icon {icon:?}, body {body:?}"
+        );
+        assert!(
+            icon.bottom() <= body.top(),
+            "the glyph leads the body from the header: icon {icon:?}, body {body:?}"
+        );
         // DL-01: the footer group ends on the body's trailing edge
         // (DialogFooter), not at its leading edge.
         assert!(
@@ -532,13 +632,28 @@ mod tests {
             copy.left() - body.left() > body.right() - ok.right(),
             "the footer group sits at the trailing edge: body {body:?}, Copy {copy:?}"
         );
+        // DL-09: 'Copy details' is a normal dialog button (the
+        // legacy TaskDialog weight), not a small ghost icon chip:
+        // it shares OK's Medium button height.
+        assert!(
+            (f32::from(copy.size.height) - f32::from(ok.size.height)).abs() <= 0.5,
+            "Copy details matches OK's button height: copy {copy:?}, ok {ok:?}"
+        );
 
-        // Copy pressed: the Clipboard component copies the full
-        // text (pinned purely by the copy_text tests above) and
-        // confirms; the dialog itself stays open for reading.
+        // Copy pressed: the button writes the full untruncated text
+        // (not the capped body) and confirms; the dialog itself
+        // stays open for reading.
         click(&mut vcx, ERROR_COPY_SELECTOR);
         cx.run_until_parked();
         render(&mut vcx);
+        let copied = vcx
+            .update(|_, cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .expect("Copy details wrote the clipboard");
+        assert!(
+            copied.contains(&"x".repeat(2000)),
+            "the clipboard gets the whole text, not the 900-char body"
+        );
         assert!(
             vcx.debug_bounds(ERROR_OK_SELECTOR).is_some(),
             "dialog stays open after Copy"

@@ -1464,10 +1464,13 @@ mod tests {
         assert_eq!(host_events, vec![SettingsViewEvent::Closed]);
     }
 
-    /// Visual parity ST-03 (#357): the surface takes the legacy 80%
-    /// of the window in both axes (iced's 1-8-1 split) instead of a
-    /// fixed 860x600, and the sidebar keeps the legacy 170 design
-    /// width scaled by the UI font size instead of a fixed 208px.
+    /// Visual parity ST-03 (#357) / SH-06 (#327): the surface
+    /// takes the legacy 80% of the window in both axes (iced's
+    /// 1-8-1 split) instead of a fixed 860x600, and the sidebar
+    /// keeps the legacy 170 design width scaled by the UI font
+    /// size instead of a fixed 208px. The reported 1024x600
+    /// window is pinned after a live resize, so the dialog cannot
+    /// regress to the old fixed surface outside the opening size.
     #[gpui_kit::test]
     fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(
         cx: &mut TestAppContext,
@@ -1566,6 +1569,55 @@ mod tests {
             });
             window.render_frame(cx);
         });
+
+        // SH-06 (#327): the reported 1024x600 window follows the same
+        // 80% policy after a live resize instead of snapping back to
+        // a fixed 860x600 card; the surface stays centered and the
+        // 12pt sidebar keeps the legacy 170px.
+        vcx.simulate_resize(size(px(1024.), px(600.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        let small_viewport = vcx.update(|window, _cx| window.viewport_size());
+        assert_eq!(small_viewport, size(px(1024.), px(600.)));
+        let small_surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the settings surface is painted after the resize");
+        let expected_small_width = f32::from(small_viewport.width) * SETTINGS_DIALOG_FRACTION;
+        let expected_small_height = f32::from(small_viewport.height) * SETTINGS_DIALOG_FRACTION;
+        assert!(
+            (f32::from(small_surface.size.width) - expected_small_width).abs() <= 1.0,
+            "the resized surface takes 80% of a 1024px window: {:?} vs {expected_small_width}",
+            small_surface.size.width
+        );
+        assert!(
+            (f32::from(small_surface.size.height) - expected_small_height).abs() <= 1.0,
+            "the resized surface takes 80% of a 600px window: {:?} vs {expected_small_height}",
+            small_surface.size.height
+        );
+        let expected_small_x = (small_viewport.width - small_surface.size.width) * 0.5;
+        let expected_small_y = (small_viewport.height - small_surface.size.height) * 0.5;
+        assert!(
+            (f32::from(small_surface.origin.x) - f32::from(expected_small_x)).abs() <= 0.5,
+            "the resized surface stays horizontally centered: {:?} vs {expected_small_x:?}",
+            small_surface.origin.x
+        );
+        assert!(
+            (f32::from(small_surface.origin.y) - f32::from(expected_small_y)).abs() <= 0.5,
+            "the resized surface stays vertically centered: {:?} vs {expected_small_y:?}",
+            small_surface.origin.y
+        );
+        let small_sidebar = f32::from(
+            vcx.debug_bounds(SETTINGS_SIDEBAR_SELECTOR)
+                .expect("the settings sidebar is painted after the resize")
+                .size
+                .width,
+        );
+        assert!(
+            (small_sidebar - 170.0).abs() <= 0.5,
+            "the sidebar keeps the legacy 170px at 12pt after a resize: {small_sidebar}"
+        );
     }
 
     /// Visual parity ST-04 (#358): every settings tab row keeps the
@@ -1674,6 +1726,79 @@ mod tests {
             (f32::from(inpaint_bar.origin.x - inpaint_row.origin.x) - 8.0).abs() <= 0.5,
             "the moved accent bar keeps the 8px inset"
         );
+    }
+
+    /// Visual parity ST-07: every tab draws its fields inside the
+    /// legacy card primitive -- a surface with the accent 14px
+    /// header icon, the 10px inset, a 13px title and a 11px muted
+    /// subtitle -- instead of bare gap columns.
+    #[gpui_kit::test]
+    fn every_tab_draws_the_legacy_settings_card_primitive(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::bootstrap::init_app);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Directly mounted SettingsView uses GPUI's default rem, not
+        // the app's 12pt Root; convert the card design rems.
+        let rem = f32::from(vcx.update(|window, _cx| window.rem_size()));
+        let expected_icon = rem * 14.0 / 12.0;
+        let expected_inset = 1.0 + rem * 10.0 / 12.0;
+
+        let cases: &[(SettingsTab, &str)] = &[
+            (SettingsTab::General, "general-automation-card"),
+            (SettingsTab::Project, "project-series-card"),
+            (SettingsTab::Appearance, "general-font-card"),
+            (SettingsTab::Ocr, "ocr-engine-card"),
+            (SettingsTab::Inpaint, "inpaint-auto-card"),
+            (SettingsTab::Translation, "translation-connected-card"),
+            (SettingsTab::Advanced, "advanced-paths-section"),
+            (SettingsTab::Updates, "advanced-updates-card"),
+        ];
+        for (tab, card_id) in cases {
+            view.update(vcx, |view, cx| {
+                view.select_tab(*tab, cx);
+            });
+            vcx.update(|window, cx| window.render_frame(cx));
+
+            let card = vcx
+                .debug_bounds(card_id)
+                .unwrap_or_else(|| panic!("{tab:?} card is missing: {card_id}"));
+            // debug_bounds takes a 'static selector; these are
+            // per-case test ids, so leak the formatted names.
+            let icon_id: &'static str =
+                Box::leak(format!("{card_id}-icon").into_boxed_str());
+            let icon = vcx
+                .debug_bounds(icon_id)
+                .unwrap_or_else(|| panic!("{tab:?} card icon is missing: {icon_id}"));
+            let title_id: &'static str =
+                Box::leak(format!("{card_id}-title").into_boxed_str());
+            assert!(
+                vcx.debug_bounds(title_id).is_some(),
+                "{tab:?} card title is missing"
+            );
+            assert!(
+                (f32::from(icon.size.width) - expected_icon).abs() <= 0.6
+                    && (f32::from(icon.size.height) - expected_icon).abs() <= 0.6,
+                "{tab:?} card icon is not the 14px design size: {:?} vs {expected_icon}",
+                icon.size
+            );
+            let inset_x = f32::from(icon.origin.x) - f32::from(card.origin.x);
+            assert!(
+                (inset_x - expected_inset).abs() <= 1.0,
+                "{tab:?} card icon does not keep the border + 10px padding inset: {inset_x} vs {expected_inset}"
+            );
+            assert!(
+                card.size.height > icon.size.height,
+                "{tab:?} card is only the header height: {:?}",
+                card.size
+            );
+        }
     }
 
     /// ST-04: the selected row swaps its bar and icon to the accent

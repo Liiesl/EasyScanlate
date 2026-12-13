@@ -60,6 +60,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::Theme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 use gpui_kit::{ObjectFit, RenderImage};
@@ -200,6 +201,26 @@ pub(crate) fn layer_thumb_image_selector(id: InpaintId) -> String {
 /// (no runtime pixels yet).
 pub(crate) fn layer_thumb_placeholder_selector(id: InpaintId) -> String {
     format!("layer-thumb-placeholder-{}", id.0)
+}
+
+/// Colour of a layer row's title. Iced paints the title with a
+/// fixed light gray on every row (ui/src/panel/inpaint.rs:231);
+/// the panel-global visibility dims it, and selecting a row
+/// changes only the row surface, never the label. The render
+/// and the TH-06 test read this one function, so no selection
+/// branch can reappear here.
+pub(crate) fn layer_title_color(theme: &Theme, visible: bool) -> Hsla {
+    if visible {
+        theme.foreground
+    } else {
+        theme.muted_foreground
+    }
+}
+
+/// Colour of a layer row's subtitle: Iced's `MUTED_FG` on every
+/// row, selected or not (ui/src/panel/inpaint.rs:242).
+pub(crate) fn layer_subtitle_color(theme: &Theme) -> Hsla {
+    theme.muted_foreground
 }
 
 /// A design size in pixels at the window's current rem size
@@ -428,18 +449,11 @@ impl RenderOnce for LayerRow {
         let selector = layer_row_selector(id);
         let delete_selector = layer_delete_selector(id);
         let repaint_selector = layer_repaint_selector(id);
-        let title_color = if self.selected {
-            theme.accent_foreground
-        } else if self.visible {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        };
-        let subtitle_color = if self.selected {
-            theme.accent_foreground
-        } else {
-            theme.muted_foreground
-        };
+        // TH-06 (#439): Iced keeps the title and subtitle on
+        // their own roles when the row is selected; only the row
+        // surface changes (ui/src/panel/inpaint.rs:231,242).
+        let title_color = layer_title_color(theme, self.visible);
+        let subtitle_color = layer_subtitle_color(theme);
         // Iced paints the actual patch crop (the runtime inpaint
         // layer's pixels) in a 28px, 3px-radius tile with a dark
         // backing and an 18% border; hidden dims the crop to 0.45.
@@ -557,9 +571,6 @@ impl RenderOnce for LayerRow {
                             .child(self.data.subtitle.clone()),
                     ),
             );
-        if self.selected {
-            row = row.text_color(theme.accent_foreground);
-        }
         // Legacy parity: Delete and Repaint appear only on the
         // selected row, Delete first. Both wrappers carry stable
         // debug selectors (the settings-tab pattern) so tests
@@ -648,9 +659,11 @@ mod tests {
     use super::{
         LayerRowData, THUMB_BORDER, THUMB_EDGE_PX, THUMB_IMAGE_BG, THUMB_PLACEHOLDER_BG,
         THUMB_PLACEHOLDER_HIDDEN_BG, THUMB_RADIUS_PX, layer_delete_selector,
-        layer_ellipsis_selector, layer_repaint_selector, layer_row_selector, row_height,
-        thumbnail_opacity, wrapped_line_count,
+        layer_ellipsis_selector, layer_repaint_selector, layer_row_selector,
+        layer_subtitle_color, layer_title_color, row_height, thumbnail_opacity,
+        wrapped_line_count,
     };
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::{
         Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
     };
@@ -782,6 +795,40 @@ mod tests {
             assert!(
                 (f32::from(zoomed) - 2.0 * f32::from(short_wide)).abs() <= 1.0,
                 "24px base doubles the 12px card: {zoomed} vs {short_wide}"
+            );
+        });
+    }
+
+    /// TH-06 (#439): Iced paints the layer row's title with its
+    /// fixed light gray and the subtitle with `MUTED_FG` on every
+    /// row; selecting a row changes only its surface
+    /// (ui/src/panel/inpaint.rs:231,242). The colour helpers take
+    /// no selection, and they resolve to the Iced roles, so a
+    /// selected row cannot brighten either label.
+    #[gpui_kit::test]
+    fn selected_rows_keep_the_iced_label_roles(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        cx.update(|cx| {
+            let theme = cx.theme();
+            assert_eq!(
+                layer_title_color(theme, true),
+                theme.foreground,
+                "a visible title keeps the default text role"
+            );
+            assert_eq!(
+                layer_title_color(theme, false),
+                theme.muted_foreground,
+                "a hidden layer dims its title"
+            );
+            assert_eq!(
+                layer_subtitle_color(theme),
+                theme.muted_foreground,
+                "the subtitle stays MUTED_FG on the selected row"
+            );
+            assert_ne!(
+                layer_subtitle_color(theme),
+                theme.accent_foreground,
+                "selection must not brighten the subtitle"
             );
         });
     }

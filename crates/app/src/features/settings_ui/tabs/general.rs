@@ -7,8 +7,8 @@
 //! autosave) and Appearance (theme mode, UI font size, aurora
 //! color/blob count/schema). It replaces the #110 RenderOnce
 //! stub wholesale: the fields need retained component state
-//! (a \`SliderState\` for font size, \`InputState\`s for the
-//! aurora hex color and the autosave interval) and
+//! (a NumberInput \`InputState\` for font size, \`InputState\`s for
+//! the aurora hex color and the autosave interval) and
 //! subscriptions, so per the coding guides this is an
 //! entity-backed \`Render\` view created once by \`SettingsView\`
 //! and told which section to show on tab switches -- never
@@ -49,21 +49,22 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 use crate::settings_state::SettingsState;
 use crate::shell::theme::{
-    AuroraSchema, AuroraSettings, MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size,
+    AuroraSchema, AuroraSettings, MAX_FONT_SIZE, MIN_FONT_SIZE, clamped_font_size, design_rems,
     parse_hex_color,
 };
 
@@ -72,6 +73,7 @@ use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches, matches_query,
 };
+use super::super::card::{card, plain_separator};
 use super::super::write::{SettingsWriteOutcome, write_settings};
 use crate::shell::theme::{TEXT_LABEL, TEXT_SMALL};
 
@@ -93,6 +95,14 @@ const FEATURE_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=feature_request.yml";
 const BUG_URL: &str =
     "https://github.com/Liiesl/EasyScanlate/issues/new?template=bug_report.yml";
+
+/// Debug selectors of the General/Appearance cards (visual
+/// parity ST-07: every legacy card is one measured surface).
+const AUTOMATION_CARD_SELECTOR: &str = "general-automation-card";
+const AUTOSAVE_CARD_SELECTOR: &str = "general-autosave-card";
+const HELP_CARD_SELECTOR: &str = "general-help-card";
+const FONT_CARD_SELECTOR: &str = "general-font-card";
+const AURORA_CARD_SELECTOR: &str = "general-aurora-card";
 
 /// Debug selector of the Setup Wizard replay card (ST-13;
 /// legacy `ui/src/settings.rs:1019-1035`).
@@ -129,6 +139,18 @@ pub(crate) fn aurora_blob_label(count: u8, schema: u8) -> String {
     } else {
         format!("{} · {}", count, aurora_schema_label(schema))
     }
+}
+
+/// Parse a UI-font-size edit the way the legacy NumberInput
+/// did: trim, parse a number, round to the integer step and
+/// clamp to the 8..=30 range. \`None\` for non-numeric text (the
+/// caller keeps the stored value).
+pub(crate) fn parse_font_size(text: &str) -> Option<u32> {
+    let parsed: f64 = text.trim().parse().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+    Some(clamped_font_size(parsed.round() as u32))
 }
 
 /// Parse an autosave-interval edit: trim, parse as u64, clamp
@@ -209,7 +231,7 @@ pub(crate) const DESCRIPTORS: &[FieldDescriptor] = &[
         label: "UI Font Size",
         tab: SettingsTab::Appearance,
         keywords: &["appearance", "interface", "font", "size", "scale", "zoom", "ui"],
-        control_kind: ControlKind::Slider,
+        control_kind: ControlKind::NumberInput,
         validation: FieldValidation::Range {
             min: MIN_FONT_SIZE as f64,
             max: MAX_FONT_SIZE as f64,
@@ -264,9 +286,9 @@ impl EventEmitter<GeneralTabEvent> for GeneralTab {}
 
 /// Retained General/Appearance tab entity. Created once by
 /// \`SettingsView\` with the shell-owned settings handle; owns
-/// the font-size \`SliderState\` and the hex-color / autosave
-/// \`InputState\`s plus their subscriptions for its whole
-/// lifetime (dialog close/reopen included).
+/// the font-size, hex-color and autosave \`InputState\`s plus
+/// their subscriptions for its whole lifetime (dialog
+/// close/reopen included).
 pub(crate) struct GeneralTab {
     settings: Entity<SettingsState>,
     /// Section currently shown (General or Appearance); the
@@ -278,7 +300,7 @@ pub(crate) struct GeneralTab {
     /// only the cards whose descriptors match, so search
     /// results are the real controls rather than an index.
     search_filter: Option<String>,
-    font_slider: Entity<SliderState>,
+    font_input: Entity<InputState>,
     aurora_color_input: Entity<InputState>,
     autosave_input: Entity<InputState>,
     /// Shared with the frame's wheel element so a drag
@@ -301,12 +323,17 @@ impl GeneralTab {
     ) -> Self {
         let initial = settings.read(cx).settings().clone();
 
-        let font_slider = cx.new(|_| {
-            SliderState::new()
-                .min(MIN_FONT_SIZE as f32)
-                .max(MAX_FONT_SIZE as f32)
+        // ST-14: the legacy control was a typed/stepped
+        // NumberInput over 8..=30 (step 1, Shift step 5), not a
+        // slider. The kit input steps its own value and emits
+        // Change; the subscription below persists it.
+        let font_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(clamped_font_size(initial.ui_font_size).to_string())
+                .placeholder(MIN_FONT_SIZE.to_string())
                 .step(1.0)
-                .default_value(clamped_font_size(initial.ui_font_size) as f32)
+                .min(MIN_FONT_SIZE as f64)
+                .max(MAX_FONT_SIZE as f64)
         });
 
         let aurora_color_input =
@@ -337,15 +364,18 @@ impl GeneralTab {
         subscriptions.push(cx.observe(&settings, |_this, _settings, cx| {
             cx.notify();
         }));
-        // Font slider: live label while dragging (Change), one
-        // persisted write on release / keyboard step (Release).
-        subscriptions.push(cx.subscribe(
-            &font_slider,
-            |this, _state, event: &SliderEvent, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    this.set_font_size_from_slider(value.start(), cx);
+        // Font size: the NumberInput steps itself (buttons,
+        // Up/Down, wheel) and emits Change; typed text goes
+        // through the same parse-and-clamp funnel as the legacy
+        // widget.
+        subscriptions.push(cx.subscribe_in(
+            &font_input,
+            window,
+            |this, _state, event, _window, cx| match event {
+                InputEvent::Change | InputEvent::PressEnter { .. } => {
+                    this.commit_font_size_if_valid(cx);
                 }
+                _ => {}
             },
         ));
         // Hex color: legacy commits on input once the text
@@ -384,7 +414,7 @@ impl GeneralTab {
             settings,
             section: SettingsTab::General,
             search_filter: None,
-            font_slider,
+            font_input,
             aurora_color_input,
             autosave_input,
             wheel_dragging: Rc::new(Cell::new(false)),
@@ -437,6 +467,12 @@ impl GeneralTab {
     #[cfg(test)]
     pub(crate) fn autosave_input(&self) -> &Entity<InputState> {
         &self.autosave_input
+    }
+
+    /// Retained UI-font-size NumberInput state.
+    #[cfg(test)]
+    pub(crate) fn font_size_input(&self) -> &Entity<InputState> {
+        &self.font_input
     }
 
     /// Show the General or Appearance section. Other tabs are
@@ -531,9 +567,15 @@ impl GeneralTab {
         self.apply(cx, |s| s.ui_font_size = value)
     }
 
-    fn set_font_size_from_slider(&mut self, value: f32, cx: &mut Context<Self>) {
-        let rounded = value.round().clamp(0.0, 1_000.0) as u32;
-        self.set_font_size(rounded, cx);
+    /// Commit the font-size NumberInput from its current text
+    /// (Change/Enter handler): parse, round and clamp through
+    /// the legacy range, then persist a changed value once.
+    pub(crate) fn commit_font_size_if_valid(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.font_input.read(cx).value();
+        match parse_font_size(&text) {
+            Some(value) => self.set_font_size(value, cx),
+            None => false,
+        }
     }
 
     /// Aurora blob count, clamped to the legacy 1..=5 range
@@ -760,23 +802,6 @@ impl GeneralTab {
             )
     }
 
-    fn card(&self, cx: &mut App, title: &'static str, subtitle: &'static str) -> gpui_kit::Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(div().child(title))
-            .child(
-                div()
-                    .text_size(TEXT_LABEL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
-            )
-    }
-
     fn render_general(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Copy the values out first: the read borrow must not
         // outlive the &mut cx switch/card calls below.
@@ -792,9 +817,14 @@ impl GeneralTab {
         let muted = cx.theme().muted_foreground;
         let searching = self.search_filter.is_some();
 
-        let automation = self
-            .card(cx, "Automation", "Style & SFX filtering")
-            .child(self.checkbox_row(
+        let automation = card(
+            AUTOMATION_CARD_SELECTOR,
+            IconName::Sparkles,
+            "Automation",
+            "Style & SFX filtering",
+            cx,
+        )
+        .child(self.checkbox_row(
                 cx,
                 "general-auto-style-detect",
                 "Auto-detect entry styles",
@@ -802,6 +832,7 @@ impl GeneralTab {
                 auto_style_detect,
                 Self::set_auto_style_detect,
             ))
+            .child(plain_separator())
             .child(self.checkbox_row(
                 cx,
                 "general-auto-sfx-filter",
@@ -810,6 +841,7 @@ impl GeneralTab {
                 auto_sfx_filter,
                 Self::set_auto_sfx_filter,
             ))
+            .child(plain_separator())
             .child(self.switch_row(
                 cx,
                 "general-auto-inpaint",
@@ -819,9 +851,14 @@ impl GeneralTab {
                 Self::set_auto_inpaint,
             ));
 
-        let autosave = self
-            .card(cx, "Autosave", "Recover your work after a crash")
-            .child(self.checkbox_row(
+        let autosave = card(
+            AUTOSAVE_CARD_SELECTOR,
+            IconName::Download,
+            "Autosave",
+            "Recover your work after a crash",
+            cx,
+        )
+        .child(self.checkbox_row(
                 cx,
                 "general-autosave-enabled",
                 "Back up open projects automatically",
@@ -829,6 +866,7 @@ impl GeneralTab {
                 autosave_enabled,
                 Self::set_autosave_enabled,
             ))
+            .child(plain_separator())
             .child(
                 div()
                     .flex()
@@ -930,8 +968,13 @@ impl GeneralTab {
     /// the walkthrough copy plus the \`Start setup again…\` button
     /// that resets the completion flag (\`replay_onboarding\`).
     fn render_setup_wizard_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card(cx, "Setup Wizard", "Replay the first-run walkthrough")
-            .debug_selector(|| SETUP_WIZARD_CARD_SELECTOR.to_string())
+        card(
+            SETUP_WIZARD_CARD_SELECTOR,
+            IconName::Sparkles,
+            "Setup Wizard",
+            "Replay the first-run walkthrough",
+            cx,
+        )
             .child(
                 div()
                     .text_size(TEXT_LABEL)
@@ -955,16 +998,23 @@ impl GeneralTab {
     }
 
     fn render_help_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.card(cx, "Help & Support", "Docs, ideas & bug reports")
-            .child(self.help_row(
-                cx,
-                "general-help-docs",
-                "First-project guide",
-                "New to EasyScanlate? Start here.",
-                "Documentation",
-                DOCS_URL,
-            ))
-            .child(self.help_row(
+        card(
+            HELP_CARD_SELECTOR,
+            IconName::Info,
+            "Help & Support",
+            "Docs, ideas & bug reports",
+            cx,
+        )
+        .child(self.help_row(
+            cx,
+            "general-help-docs",
+            "First-project guide",
+            "New to EasyScanlate? Start here.",
+            "Documentation",
+            DOCS_URL,
+        ))
+        .child(plain_separator())
+        .child(self.help_row(
                 cx,
                 "general-help-feature",
                 "Request a feature",
@@ -972,6 +1022,7 @@ impl GeneralTab {
                 "Request feature",
                 FEATURE_URL,
             ))
+            .child(plain_separator())
             .child(self.help_row(
                 cx,
                 "general-help-bug",
@@ -1006,16 +1057,18 @@ impl GeneralTab {
         let wheel_px = wheel_size(window.rem_size());
         let searching = self.search_filter.is_some();
 
-        let slider_value = self.font_slider.read(cx).value().start();
-        let font_size_shown = slider_value.round() as i32;
-        let font_card = self
-            .card(
-                cx,
-                "UI Font Size",
-                "Bigger text also scales spacing and corner rounding, so the layout stays balanced.",
-            )
-            .child(
+        // ST-14: legacy drew a typed/stepped NumberInput over
+        // 8..=30 (step 1, Shift step 5), not a slider.
+        let font_card = card(
+            FONT_CARD_SELECTOR,
+            IconName::Type,
+            "UI Font Size",
+            "Bigger text also scales spacing and corner rounding, so the layout stays balanced.",
+            cx,
+        )
+        .child(
                 div()
+                    .debug_selector(|| "general-font-size".to_string())
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1023,14 +1076,14 @@ impl GeneralTab {
                         div()
                             .text_size(TEXT_LABEL)
                             .text_color(muted)
-                            .w_16()
-                            .child(format!("{font_size_shown}")),
+                            .w(design_rems(90.0))
+                            .child("Size"),
                     )
                     .child(
                         div()
-                            .flex_1()
+                            .w(design_rems(150.0))
                             .child(
-                                Slider::new(&self.font_slider)
+                                NumberInput::new(&self.font_input)
                                     .accessibility_label("UI font size"),
                             ),
                     )
@@ -1042,13 +1095,30 @@ impl GeneralTab {
                     ),
             );
 
-        let theme_mode = RadioGroup::horizontal("general-theme-mode")
-            .selected_index(Some(if is_dark { 1 } else { 0 }))
-            .on_change(cx.listener(|this, ix, _window, cx| {
+        // ST-14: legacy drew an equal-width segmented pill
+        // (ui/src/segmented.rs), not a radio pair. The segmented
+        // TabBar shares the full card row between Light and Dark.
+        let theme_mode = TabBar::new("general-theme-mode")
+            .segmented()
+            .w_full()
+            .selected_index(if is_dark { 1 } else { 0 })
+            .on_click(cx.listener(|this, ix, _window, cx| {
                 this.set_theme_dark(*ix == 1, cx);
             }))
-            .child(Radio::new("general-theme-light").label("Light"))
-            .child(Radio::new("general-theme-dark").label("Dark"));
+            .child(
+                Tab::new()
+                    .debug_selector(|| "general-theme-light".to_string())
+                    .aria_label("Light")
+                    .label("Light")
+                    .flex_1(),
+            )
+            .child(
+                Tab::new()
+                    .debug_selector(|| "general-theme-dark".to_string())
+                    .aria_label("Dark")
+                    .label("Dark")
+                    .flex_1(),
+            );
 
         let blob_options = ["Solid", "2", "3", "4", "5"];
         let mut blob_group = RadioGroup::horizontal("general-aurora-blobs")
@@ -1083,15 +1153,24 @@ impl GeneralTab {
             schema_group = schema_group.child(Radio::new(id).label(*label));
         }
 
-        let aurora_card = self
-            .card(cx, "Aurora Background", "The animated gradient behind the app")
-            .child(
+        let aurora_card = card(
+            AURORA_CARD_SELECTOR,
+            IconName::Palette,
+            "Aurora Background",
+            "The animated gradient behind the app",
+            cx,
+        )
+        .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child("Theme mode")
-                    .child(theme_mode),
+                    .child(
+                        div()
+                            .debug_selector(|| "general-theme-mode".to_string())
+                            .child(theme_mode),
+                    ),
             )
             .child(
                 div()
@@ -1304,7 +1383,7 @@ mod tests {
 
         // #302: descriptors are metadata only; the declared
         // bounds must match what the renderers and commit
-        // handlers enforce (font slider, autosave parser,
+        // handlers enforce (font NumberInput, autosave parser,
         // aurora blob picker).
         let by_id = |id: &str| DESCRIPTORS.iter().find(|d| d.id == id).unwrap();
         // #303: the three General booleans are independent
@@ -1313,6 +1392,7 @@ mod tests {
         assert_eq!(by_id("auto_sfx_filter").control_kind, ControlKind::Checkbox);
         assert_eq!(by_id("autosave_enabled").control_kind, ControlKind::Checkbox);
         let font = by_id("ui_font_size");
+        assert_eq!(font.control_kind, ControlKind::NumberInput);
         assert_eq!(
             font.validation,
             FieldValidation::Range {
@@ -1344,6 +1424,16 @@ mod tests {
         assert_eq!(parse_autosave_interval_secs("abc"), None);
         assert_eq!(parse_autosave_interval_secs(""), None);
         assert_eq!(parse_autosave_interval_secs("12.5"), None);
+
+        assert_eq!(parse_font_size("8"), Some(8));
+        assert_eq!(parse_font_size(" 24 "), Some(24));
+        assert_eq!(parse_font_size("30"), Some(30));
+        assert_eq!(parse_font_size("2"), Some(MIN_FONT_SIZE));
+        assert_eq!(parse_font_size("99"), Some(MAX_FONT_SIZE));
+        assert_eq!(parse_font_size("12.5"), Some(13));
+        assert_eq!(parse_font_size("abc"), None);
+        assert_eq!(parse_font_size(""), None);
+        assert_eq!(parse_font_size("inf"), None);
 
         assert_eq!(normalized_aurora_color("#3b0600"), Some("#3b0600".to_string()));
         assert_eq!(normalized_aurora_color(" 3b0600 "), Some("3b0600".to_string()));
@@ -1534,6 +1624,98 @@ mod tests {
         let _ = tab.update(vcx, |t, cx| t.show(SettingsTab::Ocr, cx));
         assert_eq!(tab.read_with(vcx, |t, _cx| t.section()), SettingsTab::Appearance);
         vcx.update(|window, cx| window.render_frame(cx));
+
+        restore_store(vcx, &settings, original);
+    }
+
+    /// ST-14: the Appearance controls use the legacy control
+    /// language -- an equal-width segmented Light/Dark pill
+    /// instead of a radio pair, and a typed/stepped UI-font-size
+    /// NumberInput over 8..=30 instead of a slider.
+    #[gpui_kit::test]
+    fn appearance_uses_segmented_theme_pill_and_font_size_number_input(
+        cx: &mut TestAppContext,
+    ) {
+        let original = easyscanlate_settings::get(|s| s.clone());
+        let (settings, tab, vcx) = setup(cx, sample_settings());
+        assert!(tab.update(vcx, |t, cx| {
+            t.show(SettingsTab::Appearance, cx);
+            true
+        }));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        // Equal-width segments on one row (legacy
+        // segmented_group), not two radio circles.
+        let light = vcx
+            .debug_bounds("general-theme-light")
+            .expect("the Light segment is drawn");
+        let dark = vcx
+            .debug_bounds("general-theme-dark")
+            .expect("the Dark segment is drawn");
+        let width_delta = (f32::from(light.size.width) - f32::from(dark.size.width)).abs();
+        assert!(
+            width_delta < 0.5,
+            "the theme pill shares its row equally: {width_delta}"
+        );
+        assert_eq!(
+            f32::from(light.origin.y),
+            f32::from(dark.origin.y),
+            "both segments sit on the same row"
+        );
+
+        // Clicking a segment writes the persisted theme mode.
+        let dark_center = dark.center();
+        vcx.simulate_mouse_down(dark_center, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(dark_center, MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            stored(vcx, &settings).aurora_is_dark,
+            "the Dark segment persists the theme mode"
+        );
+
+        let light_center = light.center();
+        vcx.simulate_mouse_down(light_center, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(light_center, MouseButton::Left, Modifiers::default());
+        vcx.update(|window, cx| window.render_frame(cx));
+        assert!(
+            !stored(vcx, &settings).aurora_is_dark,
+            "the Light segment persists the theme mode"
+        );
+
+        // The font size is a NumberInput seeded from the stored
+        // value; typed text commits through the same clamp the
+        // legacy widget enforced.
+        let input = tab.read_with(vcx, |t, _cx| t.font_size_input().clone());
+        assert_eq!(input.read_with(vcx, |state, _cx| state.value()), "18");
+        let set_text = |vcx: &mut VisualTestContext, text: &str| {
+            let text = text.to_string();
+            vcx.update(|window, cx| {
+                input.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            });
+        };
+
+        set_text(vcx, "24");
+        assert!(tab.update(vcx, |t, cx| t.commit_font_size_if_valid(cx)));
+        assert_eq!(stored(vcx, &settings).ui_font_size, 24);
+
+        set_text(vcx, "99");
+        assert!(tab.update(vcx, |t, cx| t.commit_font_size_if_valid(cx)));
+        assert_eq!(
+            stored(vcx, &settings).ui_font_size,
+            MAX_FONT_SIZE,
+            "out-of-range typed values clamp like the legacy range"
+        );
+
+        // The NumberInput mask rejects free text, so an empty
+        // field is the invalid state the commit path sees.
+        set_text(vcx, "");
+        assert!(!tab.update(vcx, |t, cx| t.commit_font_size_if_valid(cx)));
+        assert_eq!(
+            stored(vcx, &settings).ui_font_size,
+            MAX_FONT_SIZE,
+            "invalid text keeps the stored size"
+        );
 
         restore_store(vcx, &settings, original);
     }

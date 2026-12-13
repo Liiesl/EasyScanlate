@@ -211,7 +211,6 @@ pub(crate) fn show_update_dialog(
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let accent = cx.theme().primary;
-        let downloading = snap.phase.is_downloading();
 
         let mut content = div()
             .flex()
@@ -305,16 +304,17 @@ pub(crate) fn show_update_dialog(
                     .downgrade()
                     .update(cx, |flow, cx| flow.dismiss_popup(cx));
             };
-            let mut footer = DialogFooter::new();
             let restarting = matches!(snap.phase, UpdatePhase::Restarting);
-            footer = footer.child(
-                Button::new("shell-update-later")
-                    .debug_selector(|| UPDATE_LATER_SELECTOR.to_string())
-                    .outline()
-                    .label("Later")
-                    .disabled(restarting)
-                    .on_click(on_later),
-            );
+            let later = Button::new("shell-update-later")
+                .debug_selector(|| UPDATE_LATER_SELECTOR.to_string())
+                .label("Later")
+                .disabled(restarting)
+                .on_click(on_later);
+            // Iced draws each phase's action first and "Later"
+            // second, both as neutral panel buttons
+            // (ui/src/dialog/update.rs:89-98,134-145;
+            // ui/src/panel/mod.rs:26-52; DL-10).
+            let mut footer = DialogFooter::new();
             match &snap.phase {
                 UpdatePhase::Available => {
                     let on_download =
@@ -328,7 +328,6 @@ pub(crate) fn show_update_dialog(
                     footer = footer.child(
                         Button::new("shell-update-download")
                             .debug_selector(|| UPDATE_DOWNLOAD_SELECTOR.to_string())
-                            .primary()
                             .label("Download")
                             .on_click(on_download),
                     );
@@ -362,7 +361,6 @@ pub(crate) fn show_update_dialog(
                     footer = footer.child(
                         Button::new("shell-update-apply")
                             .debug_selector(|| UPDATE_APPLY_SELECTOR.to_string())
-                            .primary()
                             .label("Restart & Update")
                             .on_click(on_apply),
                     );
@@ -382,14 +380,13 @@ pub(crate) fn show_update_dialog(
                     footer = footer.child(
                         Button::new("shell-update-retry")
                             .debug_selector(|| UPDATE_RETRY_SELECTOR.to_string())
-                            .primary()
                             .label(label)
                             .on_click(on_retry),
                     );
                 }
                 _ => {}
             }
-            footer
+            footer.child(later)
         };
 
         let for_ok = flow_for_ok.clone();
@@ -399,10 +396,11 @@ pub(crate) fn show_update_dialog(
             .w(px(UPDATE_W))
             .h(px(UPDATE_H))
             .centered()
-            // Blocking while downloading (legacy parity): no
-            // backdrop-click dismiss; Later/Cancel are explicit.
-            // Escape still routes through on_cancel (Later).
-            .overlay_closable(!downloading)
+            // Blocking (legacy parity): Iced's popup is `opaque` with
+            // no backdrop press handler (update_popup.rs:36-47), so a
+            // press on the dim layer never dismisses it; Later and
+            // Escape stay explicit.
+            .overlay_closable(false)
             .close_button(false)
             .child(content)
             .footer(footer)
@@ -427,6 +425,7 @@ mod tests {
     use gpui_kit::AppContext as _;
     use gpui_kit::ParentElement as _;
     use gpui_kit::TestAppContext;
+    use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
 
     use crate::platform::updater::{UpdateDescriptor, UpdateFlow};
@@ -481,6 +480,28 @@ mod tests {
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
+    }
+
+    /// Topmost non-transparent fill painted exactly over `bounds`.
+    /// Kit buttons paint their variant background on the root quad,
+    /// and painted quads stay unclipped in scaled pixels, so a
+    /// dialog choice's fill can be asserted without rasterizing
+    /// the frame. The dialog scrim spans the window and never
+    /// matches an individual button's bounds.
+    fn painted_button_fill(
+        vcx: &mut gpui_kit::VisualTestContext,
+        bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    ) -> gpui_kit::Background {
+        vcx.update(|window, _cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.bounds == scaled && !quad.background.is_transparent())
+                .max_by_key(|quad| quad.order)
+                .map(|quad| quad.background)
+                .unwrap_or_else(|| panic!("a button fill is painted at {bounds:?}"))
+        })
     }
 
     #[test]
@@ -617,6 +638,12 @@ mod tests {
         });
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
+        // Settle the dialog entrance so the painted bounds and fills
+        // are at rest before reading them.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
 
         let body = vcx
@@ -628,15 +655,34 @@ mod tests {
         let later = vcx
             .debug_bounds(UPDATE_LATER_SELECTOR)
             .expect("Later drawn");
-        // DL-01: actions end on the body's trailing edge (DialogFooter),
-        // not at its leading edge.
+        // DL-10: Iced's Available row is [Download] [Later] with both
+        // as neutral panel buttons (update.rs:134-145); DL-01 keeps
+        // the pair on the footer's trailing edge.
         assert!(
-            body.right() - download.right() <= gpui_kit::px(1.),
-            "Download ends on the trailing edge: body {body:?}, button {download:?}"
+            download.left() < later.left(),
+            "Download leads Later: Download {download:?}, Later {later:?}"
         );
         assert!(
-            later.left() - body.left() > body.right() - download.right(),
-            "the footer group sits at the trailing edge: body {body:?}, Later {later:?}"
+            body.right() - later.right() <= gpui_kit::px(1.),
+            "Later closes the footer at the trailing edge: body {body:?}, Later {later:?}"
+        );
+        let neutral_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button.into());
+        let primary_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button_primary.into());
+        assert_eq!(
+            painted_button_fill(&mut vcx, download),
+            neutral_fill,
+            "Download keeps Iced's neutral panel fill"
+        );
+        assert_eq!(
+            painted_button_fill(&mut vcx, later),
+            neutral_fill,
+            "Later keeps Iced's neutral panel fill"
+        );
+        assert_ne!(
+            neutral_fill, primary_fill,
+            "the neutral and primary fills are distinct"
         );
         let surface = vcx.debug_bounds("dialog-0").expect("dialog surface drawn");
         assert!(
@@ -690,6 +736,62 @@ mod tests {
         );
     }
 
+    /// DL-08 (#433): Iced's update popup is `opaque` and installs no
+    /// backdrop press handler (update_popup.rs:36-47) - a press on the
+    /// dim layer never dismisses it; Later and Escape stay explicit.
+    #[gpui_kit::test]
+    fn backdrop_press_does_not_dismiss_the_update_popup(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, WindowOptions};
+
+        cx.update(crate::bootstrap::init_app);
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
+                let flow = cx.new(|_| UpdateFlow::new(UpdaterHandle::new()));
+                flow.update(cx, |flow, _cx| {
+                    flow.seed_available_for_test(UpdateDescriptor {
+                        version: "1.2.0".to_string(),
+                        notes: None,
+                    });
+                });
+                cx.new(|_| Harness { flow })
+            })
+        });
+        cx.run_until_parked();
+        let (handle, harness) = ready(opening).expect("harness window opens");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let flow = harness.read_with(cx, |harness, _cx| harness.flow.clone());
+
+        vcx.update(|window, cx| {
+            show_update_dialog(window, cx, flow.clone());
+        });
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+        let surface = vcx
+            .debug_bounds("dialog-0")
+            .expect("the update card is drawn");
+
+        let below = gpui_kit::point(surface.center().x, surface.bottom() + gpui_kit::px(40.));
+        vcx.simulate_mouse_down(below, MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
+
+        assert!(
+            vcx.debug_bounds(UPDATE_BODY_SELECTOR).is_some(),
+            "a backdrop press leaves the popup open (Iced blocked it)"
+        );
+        assert!(
+            vcx.debug_bounds(UPDATE_DOWNLOAD_SELECTOR).is_some(),
+            "its Available actions stay reachable"
+        );
+        assert!(
+            flow.read_with(cx, |flow, _cx| flow.popup_requested()),
+            "the popup request survives the backdrop press"
+        );
+    }
+
     #[gpui_kit::test]
     fn ready_popup_offers_restart_and_apply(cx: &mut TestAppContext) {
         use gpui_kit::{VisualTestContext, WindowOptions};
@@ -718,11 +820,36 @@ mod tests {
         });
         cx.run_until_parked();
         vcx.update(|window, cx| window.render_frame(cx));
+        // Settle the dialog entrance before reading bounds and fills.
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        vcx.update(|window, cx| window.render_frame(cx));
         cx.run_until_parked();
 
+        // DL-10: Iced's Ready row is [Restart & Update] [Later], both
+        // as neutral panel buttons (update.rs:89-98).
+        let apply = vcx
+            .debug_bounds(UPDATE_APPLY_SELECTOR)
+            .expect("Restart & Update drawn");
+        let later = vcx
+            .debug_bounds(UPDATE_LATER_SELECTOR)
+            .expect("Later drawn");
         assert!(
-            vcx.debug_bounds(UPDATE_APPLY_SELECTOR).is_some(),
-            "Restart & Update drawn"
+            apply.left() < later.left(),
+            "Restart & Update leads Later: apply {apply:?}, Later {later:?}"
+        );
+        let neutral_fill: gpui_kit::Background =
+            vcx.update(|_window, cx| cx.theme().tokens.button.into());
+        assert_eq!(
+            painted_button_fill(&mut vcx, apply),
+            neutral_fill,
+            "Restart & Update keeps Iced's neutral panel fill"
+        );
+        assert_eq!(
+            painted_button_fill(&mut vcx, later),
+            neutral_fill,
+            "Later keeps Iced's neutral panel fill"
         );
         click(&mut vcx, cx, UPDATE_APPLY_SELECTOR);
         assert_eq!(
