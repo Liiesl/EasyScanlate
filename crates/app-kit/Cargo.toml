@@ -21,4 +21,5 @@ easyscanlate-settings-state = { workspace = true }
 winreg = { version = "0.53", optional = true }
 
 [dev-dependencies]
+easyscanlate-settings-state = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
