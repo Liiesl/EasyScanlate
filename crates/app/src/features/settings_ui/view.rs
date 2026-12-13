@@ -1347,6 +1347,88 @@ mod tests {
         );
     }
 
+    /// Visual parity ST-09 (#363): Iced's Advanced page held only
+    /// the Translation transfer card, so it must paint first under
+    /// the page heading -- above the GPUI-only Paths, File
+    /// association and Diagnostics cards -- and keep its export
+    /// row inside the initial tab-body viewport at the dialog's
+    /// default geometry.
+    #[gpui_kit::test]
+    fn advanced_transfer_card_keeps_the_initial_viewport(cx: &mut TestAppContext) {
+        cx.update(crate::bootstrap::init_app);
+        // The transfer card only draws its full legacy body with a
+        // bound project; without one it collapses to its empty
+        // state and the ordering assertion would be trivial.
+        let model = cx.new(|_| {
+            crate::features::project::model::ProjectModel::new(
+                easyscanlate_model::Project::new(),
+            )
+        });
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let settings = default_settings(cx);
+            let translation_session = default_translation_session(cx);
+            SettingsView::new(window, cx, settings, translation_session, UpdaterHandle::new())
+        });
+        // A regular desktop window, so the inline-mounted
+        // settings surface has the body viewport a real dialog
+        // gets at the same size.
+        vcx.simulate_resize(size(px(1280.), px(800.)));
+        vcx.update(|window, cx| window.render_frame(cx));
+        vcx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_project(Some(model.clone()), window, cx);
+            });
+        });
+        // The shell also binds the Advanced tab directly (the
+        // transfer card sits on the current project).
+        let advanced_tab = view.read_with(vcx, |view, _cx| view.advanced_tab().clone());
+        vcx.update(|window, cx| {
+            advanced_tab.update(cx, |tab, cx| {
+                tab.set_project(window, Some(model.clone()), cx);
+            });
+        });
+        assert!(view.update(vcx, |view, cx| view.select_tab(SettingsTab::Advanced, cx)));
+        vcx.update(|window, cx| window.render_frame(cx));
+
+        let body = vcx
+            .debug_bounds(SETTINGS_BODY_SELECTOR)
+            .expect("the tab body is painted");
+        let transfer = vcx
+            .debug_bounds(super::super::tabs::advanced::TRANSFER_CARD_SELECTOR)
+            .expect("the legacy transfer card is painted");
+        let paths = vcx
+            .debug_bounds(super::super::tabs::advanced::ADVANCED_SECTION_SELECTOR)
+            .expect("the paths card is painted");
+
+        // Legacy order: the transfer card is the Advanced page's
+        // first card, above the GPUI-only additions.
+        assert!(
+            transfer.origin.y < paths.origin.y,
+            "the legacy transfer card must paint above the paths card: {:?} vs {:?}",
+            transfer.origin,
+            paths.origin
+        );
+
+        // The card's export row -- the only legacy control -- is
+        // visible without scrolling the initial viewport.
+        let export = vcx
+            .debug_bounds(super::super::tabs::advanced::EXPORT_PROFILE_SELECTOR)
+            .expect("the export profile row is painted");
+        let body_bottom = f32::from(body.origin.y) + f32::from(body.size.height);
+        assert!(
+            f32::from(transfer.origin.y) >= f32::from(body.origin.y),
+            "the transfer card starts above the body viewport: {:?} vs {:?}",
+            transfer.origin,
+            body.origin
+        );
+        assert!(
+            f32::from(export.origin.y) + f32::from(export.size.height) <= body_bottom + 0.5,
+            "the legacy export row leaves the initial viewport: row {:?}+{:?}, body bottom {body_bottom}",
+            export.origin,
+            export.size.height
+        );
+    }
+
     /// #303: the four independent booleans render as checkboxes
     /// in the mounted settings view (General, then Updates) --
     /// the legacy Iced `checkbox` control, not `Switch`.
