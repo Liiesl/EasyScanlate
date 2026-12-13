@@ -168,8 +168,12 @@ pub(crate) const RESULTS_TRANSLATION_SELECTOR: &str = "project-editor-results-tr
 pub(crate) const RESULTS_CARD_SELECTOR: &str = "project-editor-results-card";
 /// Stable id of the virtualized entry list element.
 const RESULTS_LIST_ID: &str = "results-entries";
-/// Empty-list copy when the project has no visible entries.
-const EMPTY_TEXT: &str = "No entries yet.";
+/// Debug selector for the no-images copy (ED-06).
+const RESULTS_EMPTY_SELECTOR: &str = "project-editor-results-empty";
+/// Empty-list copy when the project has no images
+/// (ui/src/panel/results.rs:723-733). A page without visible
+/// entries leaves the list blank, as in Iced.
+const EMPTY_NO_IMAGES: &str = "No images loaded. Open images to begin.";
 /// Debug selector for the Edit-mode profile picker wrapper.
 pub(crate) const PROFILE_PICKER_SELECTOR: &str = "results-profile-picker";
 /// Debug selector wrapping the Edit-mode "+ New Profile" action.
@@ -1784,12 +1788,20 @@ impl Render for ResultsPanel {
             root = root.child(self.render_failure_row(cx));
         }
         if self.rows.is_empty() {
-            root = root.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().text_size(TEXT_LABEL).text_color(muted).child(EMPTY_TEXT)),
-            );
+            // Empty-state copy (ED-06): Iced shows it only before
+            // any image loads; with images but no visible entries
+            // the list stays blank instead of a catch-all line.
+            if !has_images {
+                root = root.child(
+                    div().flex_1().min_h_0().child(
+                        div()
+                            .debug_selector(|| RESULTS_EMPTY_SELECTOR.to_string())
+                            .text_size(TEXT_LABEL)
+                            .text_color(muted)
+                            .child(EMPTY_NO_IMAGES),
+                    ),
+                );
+            }
         } else {
             let sizes = self.item_sizes(window, cx);
             // The render closure reads the same size table the
@@ -2200,6 +2212,40 @@ mod tests {
             vec!["updated alpha", "beta", "gamma\nsecond line"]
         );
         assert!(row_drawn(&mut vcx, ids[0]));
+    }
+
+    /// Acceptance (ED-06, #379): the Results list keeps Iced's
+    /// empty-state split. Before any image loads it shows the
+    /// no-images copy; a page without visible entries leaves the
+    /// list blank instead of the port's single "No entries yet."
+    /// catch-all line (ui/src/panel/results.rs:723-733).
+    #[gpui_kit::test]
+    fn empty_state_copy_only_covers_the_no_images_case(cx: &mut TestAppContext) {
+        let model = cx.new(|_| ProjectModel::new(Project::new()));
+        let (_panel, mut vcx) = panel_on(cx, model.clone());
+        draw(&mut vcx);
+
+        let panel = vcx
+            .debug_bounds(RESULTS_PANEL_SELECTOR)
+            .expect("results panel drawn");
+        let empty = vcx
+            .debug_bounds(RESULTS_EMPTY_SELECTOR)
+            .expect("no images: the legacy copy draws");
+        assert!(
+            empty.top() > panel.top() && empty.left() >= panel.left(),
+            "the copy sits inside the panel, below the header"
+        );
+
+        model.update(&mut vcx, |model, cx| {
+            model.add_image("page.png", 900.0, 1200.0, cx)
+        });
+        vcx.run_until_parked();
+        draw(&mut vcx);
+
+        assert!(
+            vcx.debug_bounds(RESULTS_EMPTY_SELECTOR).is_none(),
+            "a page without entries leaves the list blank, as in Iced"
+        );
     }
 
     /// Issue #377 (ED-04): rows are sized by their measured
