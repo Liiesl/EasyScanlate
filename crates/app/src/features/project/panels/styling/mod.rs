@@ -1636,7 +1636,7 @@ mod tests {
 
     use easyscanlate_settings::InpaintBackend;
 
-    use super::font::STYLING_FONT_PICKER_SELECTOR;
+    use super::font::{STYLING_FONT_PICKER_SELECTOR, build_font_items};
     use super::sections::{
         STYLING_ALIGN_GROUP_SELECTOR, STYLING_BOLD_SLOT_SELECTOR, STYLING_CASE_GROUP_SELECTOR,
         STYLING_FORMAT_GROUP_SELECTOR, STYLING_ITALIC_SLOT_SELECTOR, face_tooltip,
@@ -2289,6 +2289,22 @@ mod tests {
         panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
         draw(&mut vcx);
 
+        // Shrink the picker to two families so both preview rows fit
+        // in the popup viewport; the real featured list virtualizes the
+        // rows below the selected family in a small test window.
+        let items = build_font_items(
+            &["Anime Ace".to_string(), "augie".to_string()],
+            None,
+        );
+        vcx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.controls.font_combobox.update(cx, |state, cx| {
+                    state.set_items(items, window, cx);
+                });
+            });
+        });
+        draw(&mut vcx);
+
         let trigger = vcx
             .debug_bounds(STYLING_FONT_PICKER_SELECTOR)
             .expect("the font picker is drawn");
@@ -2303,16 +2319,6 @@ mod tests {
             ("Anime Ace", "styling-font-row-Anime Ace"),
             ("augie", "styling-font-row-augie"),
         ] {
-            // The unfiltered list virtualizes rows below the selected
-            // one, so filter to put each family at the top of the popup.
-            vcx.update(|window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.controls.font_combobox.update(cx, |state, cx| {
-                        state.set_query(family, window, cx);
-                    });
-                });
-            });
-            draw(&mut vcx);
             let row = vcx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{family} preview row is drawn"));
