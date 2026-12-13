@@ -2047,6 +2047,224 @@ fn gradient_text_sweeps_inside_one_glyph() {
     // asserted cross-platform in viewer::text's unit suite.
 }
 
+/// Acceptance (VW-18 visual gate): three overlay fidelity gaps
+/// close in one frame. An empty-text entry still paints its
+/// rounded background box (legacy fills before shaping), the
+/// background gradient is a continuous native ramp (no 24 hard
+/// bands: adjacent pixels never jump by a band step), and a
+/// tall box's small text gradient samples the fitted text block
+/// instead of the whole box, so one glyph sweeps the full
+/// red->blue range. A frame with no background paints the grey
+/// page raster, which fails every assertion.
+///
+/// Pixel capture needs a real headless renderer (Linux WGPU),
+/// as in the gates above.
+#[cfg(target_os = "linux")]
+#[test]
+fn overlay_minor_fidelity_paints_empty_boxes_and_smooth_gradients() {
+    use gpui_kit::RenderImage;
+
+    let has_renderer = matches!(
+        gpui_kit::platform::current_headless_renderer(),
+        Ok(Some(_renderer))
+    );
+    if !has_renderer {
+        eprintln!("overlay fidelity screenshots skipped: no headless renderer on this runner");
+        return;
+    }
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx = gpui_kit::HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(init_app);
+
+    let raster = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([70, 70, 70, 255])),
+    )]));
+    let mut page = blank_page(0, 100.0, 100.0);
+    page.image = Some(Arc::clone(&raster));
+    page.thumb = Some(Arc::clone(&raster));
+    page.entries = vec![
+        // Empty text: only the rounded, gradient background is
+        // visible, so the ramp can be sampled without glyphs.
+        EntryTextData {
+            id: EntryId(1),
+            text: String::new(),
+            quad: Quad::from_xyxy(5.0, 10.0, 45.0, 90.0),
+            style: EntryStyle {
+                bg_radius: 12.0,
+                bg_gradient: true,
+                bg_gradient_a: [255, 0, 0, 255],
+                bg_gradient_b: [0, 0, 255, 255],
+                // The unified angle convention: 90 = left -> right.
+                bg_gradient_angle: 90.0,
+                ..EntryStyle::default()
+            },
+            hide_text: false,
+        },
+        // A small text block centred in a tall transparent box:
+        // legacy samples the block, so the glyph spans the whole
+        // top->bottom gradient; the old whole-box sample saw only
+        // the near-centre purple.
+        EntryTextData {
+            id: EntryId(2),
+            text: "H".to_string(),
+            quad: Quad::from_xyxy(55.0, 10.0, 95.0, 90.0),
+            style: EntryStyle {
+                auto_size: false,
+                font_size: 14.0,
+                line_height: 1.0,
+                text_align: easyscanlate_model::TextAlign::Center,
+                bg_color: [0, 0, 0, 0],
+                text_gradient: true,
+                gradient_a: [255, 0, 0, 255],
+                gradient_b: [0, 0, 255, 255],
+                // The unified angle convention: 180 = top -> bottom.
+                gradient_angle: 180.0,
+                ..EntryStyle::default()
+            },
+            hide_text: false,
+        },
+    ];
+    let pages = Rc::new(vec![page]);
+    let state = cx.update(|app| app.new(|_| ViewerState::new()));
+    let window = cx
+        .open_window(size(px(260.0), px(300.0)), move |_window, app| {
+            app.new(|_| ViewerChromeHost {
+                pages,
+                state,
+                mode: ManualToolMode::None,
+                spans: Rc::new(Vec::new()),
+                selected: None,
+            })
+        })
+        .expect("headless viewer window opens");
+    let any_window: gpui_kit::AnyWindowHandle = window.into();
+    cx.update_window(any_window, |_, window, app| {
+        window.render_frame(app);
+    })
+    .expect("frame renders");
+    let shot = cx
+        .capture_screenshot(any_window)
+        .expect("screenshot captures with a renderer");
+
+    // Pages fill the 250px content column flush at scale 2.5, so
+    // image x 5..45 maps to device 25..225 and image y 10..90
+    // to device 50..450 at scale factor 2. Samples below are
+    // swap-invariant [p2,p1,p0] paint order, as in VW-15/16.
+    let sample = |x: u32, y: u32| -> [u8; 3] {
+        let p = shot.get_pixel(x, y);
+        [p[2], p[1], p[0]]
+    };
+
+    // 1. Empty text still paints the box: interior pixels are
+    // opaque red/blue, not the grey raster, and the corner
+    // outside the 30px logical radius keeps the raster.
+    let left = sample(60, 250);
+    let right = sample(215, 250);
+    let middle = sample(150, 250);
+    assert!(
+        left[1] < 50 && right[1] < 50,
+        "empty-text background paints opaque over the raster: {left:?} / {right:?}"
+    );
+    assert!(
+        left[0] > left[2] + 80 && right[2] > right[0] + 80,
+        "the box spans the left-to-right red->blue ramp: {left:?} vs {right:?}"
+    );
+    assert!(
+        middle[0] > 40 && middle[2] > 40,
+        "the midpoint carries both stops: {middle:?}"
+    );
+    let corner = sample(28, 52);
+    let grey = |c: [u8; 3]| c.iter().all(|channel| (i32::from(*channel) - 70).abs() <= 8);
+    assert!(
+        grey(corner),
+        "corner outside the background radius keeps the page raster: {corner:?}"
+    );
+
+    // 2. No hard bands: scan the empty box's centre row and fail
+    // on any adjacent-pixel jump near a 24-band step (~10/255).
+    // The native shader ramps ~1.3/px plus dither, so 6 is safe.
+    let mut max_jump = 0_i32;
+    let mut prev = sample(30, 250);
+    for x in 31..220 {
+        let cur = sample(x, 250);
+        for channel in 0..3 {
+            max_jump = max_jump.max((i32::from(cur[channel]) - i32::from(prev[channel])).abs());
+        }
+        prev = cur;
+    }
+    assert!(
+        max_jump <= 6,
+        "background gradient is continuous, no 24 hard bands (max adjacent jump {max_jump})"
+    );
+
+    // 3. Text gradient samples the fitted block: the single H
+    // in the tall box must show red at the top of its ink and
+    // blue at the bottom. A whole-box sample would make every
+    // ink row near the midpoint (weak or no side dominance).
+    // Image x 55..95 maps to device 275..475; the 14px block
+    // sits at image y 43..57 -> device 215..285.
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    for y in 210..290 {
+        let mut first = 0_u32;
+        let mut second = 0_u32;
+        for x in 340..410 {
+            let p = shot.get_pixel(x, y);
+            let side = i32::from(p[0]) - i32::from(p[2]);
+            if side.abs() > 60 && p[1] < 90 {
+                if side > 0 {
+                    first += 1;
+                } else {
+                    second += 1;
+                }
+            }
+        }
+        if first + second >= 3 {
+            rows.push((first, second));
+        }
+    }
+    assert!(
+        rows.len() > 40,
+        "the small text block still paints a full-height glyph ({} ink rows)",
+        rows.len()
+    );
+    let band = rows.len() / 5;
+    let sum = |slice: &[(u32, u32)]| -> (u32, u32) {
+        slice
+            .iter()
+            .fold((0_u32, 0_u32), |(a, b), (first, second)| {
+                (a + first, b + second)
+            })
+    };
+    let (top_first, top_second) = sum(&rows[..band]);
+    let (bottom_first, bottom_second) = sum(&rows[rows.len() - band..]);
+    assert!(
+        top_first.max(top_second) > 100 && top_first != top_second,
+        "top ink rows carry the gradient's first stop: {top_first}/{top_second}"
+    );
+    assert!(
+        bottom_first.max(bottom_second) > 100 && bottom_first != bottom_second,
+        "bottom ink rows carry the gradient's second stop: {bottom_first}/{bottom_second}"
+    );
+    assert!(
+        (top_first > top_second) != (bottom_first > bottom_second),
+        "the text block spans both stops: top {top_first}/{top_second}, bottom {bottom_first}/{bottom_second}"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn overlay_minor_fidelity_paints_empty_boxes_and_smooth_gradients() {
+    // Headless pixel capture needs the Linux WGPU renderer (see
+    // above); empty-text placement, native gradient direction,
+    // affine gradient mapping and block-rect sampling are
+    // asserted cross-platform in viewer::text's unit suite.
+}
+
 /// Acceptance (VW-04 visual gate): a page with no decoded
 /// tier paints an opaque muted tile with the legacy 16px
 /// centered label, and a failed thumb decode paints the

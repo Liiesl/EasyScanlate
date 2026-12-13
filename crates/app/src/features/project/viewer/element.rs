@@ -736,7 +736,7 @@ impl Element for ViewerElement {
         // which cannot be captured into the update
         // closure) and restored before paint. Regions
         // feed the #138 resolver in the listeners below
-        // even when an entry paints nothing (hidden or
+        // even when an entry has no glyph row (hidden or
         // empty text), matching the legacy overlay list.
         let mut entry_regions: Vec<EntryHitRegion> = Vec::new();
         // Move/resize preview (#141): an in-flight drag's

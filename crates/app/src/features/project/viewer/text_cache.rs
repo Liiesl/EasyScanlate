@@ -45,7 +45,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use easyscanlate_model::EntryId;
-use gpui_kit::{Pixels, ShapedLine};
+use gpui_kit::{Pixels, ShapedLine, px};
 
 /// Upper bound on cached shaped entries (the legacy
 /// overlay fit-cache cap, ui/src/main_area/overlay/cache.rs
@@ -106,6 +106,20 @@ pub struct CachedText {
     pub line_height: Pixels,
     /// Total height of the shaped block in display px.
     pub total_height: Pixels,
+}
+
+impl CachedText {
+    /// No shaped ink, but the entry still owns a box: empty
+    /// or whitespace-only text paints its background before
+    /// the legacy overlay shapes any glyphs (VW-18).
+    pub fn empty() -> Self {
+        Self {
+            lines: Vec::new(),
+            font_size: px(0.0),
+            line_height: px(0.0),
+            total_height: px(0.0),
+        }
+    }
 }
 
 /// Retained shaped-text store. One instance lives in
