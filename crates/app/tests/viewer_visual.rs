@@ -2166,6 +2166,11 @@ fn overlay_minor_fidelity_paints_empty_boxes_and_smooth_gradients() {
     let left = sample(60, 250);
     let right = sample(215, 250);
     let middle = sample(150, 250);
+    let mut row = String::new();
+    for x in [30, 60, 90, 120, 150, 180, 210, 220] {
+        row.push_str(&format!(" {x}={:?}", sample(x, 250)));
+    }
+    eprintln!("overlay row y=250:{}", row);
     assert!(
         left[1] < 50 && right[1] < 50,
         "empty-text background paints opaque over the raster: {left:?} / {right:?}"
