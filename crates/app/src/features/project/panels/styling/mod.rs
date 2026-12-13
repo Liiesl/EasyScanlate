@@ -103,6 +103,11 @@ pub(crate) const STYLING_PANEL_SELECTOR: &str = "project-editor-styling-panel";
 pub(crate) const STYLING_CARD_SELECTOR: &str = "project-editor-styling-card";
 /// Debug selector for the Auto Detect button (issue #292).
 pub(crate) const STYLING_AUTO_DETECT_SELECTOR: &str = "project-editor-styling-auto-detect";
+/// Debug selector for the header Reset action (SP-11).
+pub(crate) const STYLING_RESET_SELECTOR: &str = "project-editor-styling-reset";
+/// Debug selector for the legacy footer hint (SP-11: iced draws it
+/// under the preset strip whether or not an entry is selected).
+pub(crate) const STYLING_HINT_SELECTOR: &str = "project-editor-styling-hint";
 /// Empty-selection hint (legacy panel copy).
 const NO_SELECTION_HINT: &str = "Select a text entry in the image to style it.";
 
@@ -1533,6 +1538,27 @@ impl StylingPanel {
         let _ = easyscanlate_settings::modify(|s| s.style_presets = presets);
     }
 
+    /// Reset the bound entry's style to the default preset
+    /// (the header Reset action): slot 0 is the settings
+    /// store's default style, falling back to
+    /// `EntryStyle::default()` when that slot is empty.
+    /// Iced's header reset was a visual-only placeholder
+    /// (`on_press_maybe(None)` rendered the button disabled);
+    /// the port wires the same control and commits it like a
+    /// preset apply (SP-11).
+    pub(crate) fn reset_style(&mut self, cx: &mut Context<Self>) {
+        if self.bound_entry.is_none() {
+            return;
+        }
+        let style = self.presets.get(0).unwrap_or_default();
+        if style != self.working {
+            self.working = style;
+            self.needs_sync = true;
+        }
+        self.commit(cx);
+        cx.notify();
+    }
+
     /// Apply preset `index` to the bound entry: load it
     /// into the working copy and commit immediately
     /// (legacy apply parity). Inert with no bound entry
@@ -1655,6 +1681,7 @@ impl Render for StylingPanel {
         let auto_enabled = self.can_auto_detect();
         let panel = cx.entity();
         let auto_panel = panel.clone();
+        let reset_panel = panel.clone();
         let style = self.working.clone();
         let controls = self.controls.clone();
         let mut body = div()
@@ -1693,12 +1720,19 @@ impl Render for StylingPanel {
                             ),
                     )
                     .child(
-                        Button::new("styling-reset")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RotateCcw)
-                            .tooltip("Reset style")
-                            .disabled(!enabled),
+                        div()
+                            .debug_selector(|| STYLING_RESET_SELECTOR.to_string())
+                            .child(
+                                Button::new("styling-reset")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::RotateCcw)
+                                    .tooltip("Reset style")
+                                    .disabled(!enabled)
+                                    .on_click(move |_event, _window, cx| {
+                                        reset_panel.update(cx, |this, cx| this.reset_style(cx));
+                                    }),
+                            ),
                     ),
             )
             .child(font::FontField::new(controls.font_combobox.clone(), enabled))
@@ -1760,15 +1794,16 @@ impl Render for StylingPanel {
                 self.preset_menu_index,
                 panel.clone(),
                 self.preset_scroll_handle.clone(),
-            ));
-        if !enabled {
-            body = body.child(
+            ))
+            // Iced's panel view draws the hint under the preset strip
+            // unconditionally; only the controls gate on a selection.
+            .child(
                 div()
+                    .debug_selector(|| STYLING_HINT_SELECTOR.to_string())
                     .text_size(design_rems(12.0))
                     .text_color(cx.theme().muted_foreground)
                     .child(NO_SELECTION_HINT),
             );
-        }
         let card = div()
             .debug_selector(|| STYLING_CARD_SELECTOR.to_string())
             .flex()
@@ -1820,13 +1855,14 @@ mod tests {
     use easyscanlate_settings::InpaintBackend;
 
     use super::font::{STYLING_FONT_PICKER_SELECTOR, build_font_items};
+    use super::presets::PRESETS_SCROLLBAR_SELECTOR;
     use super::sections::{
         STYLING_ALIGN_GROUP_SELECTOR, STYLING_BOLD_SLOT_SELECTOR, STYLING_CASE_GROUP_SELECTOR,
         STYLING_FORMAT_GROUP_SELECTOR, STYLING_ITALIC_SLOT_SELECTOR, face_tooltip,
     };
     use super::{
-        ColorKind, HexField, NumberField, STYLING_PANEL_SELECTOR, StylingPanel, fmt_num,
-        normalize_angle,
+        ColorKind, HexField, NumberField, STYLING_HINT_SELECTOR, STYLING_PANEL_SELECTOR,
+        STYLING_RESET_SELECTOR, StylingPanel, fmt_num, normalize_angle,
     };
     use crate::bootstrap::init_app;
     use crate::features::project::model::ProjectModel;
@@ -1990,6 +2026,108 @@ mod tests {
             (ratio - 2.0).abs() < 0.2,
             "alignment group keeps the legacy 2x portion: {ratio}"
         );
+    }
+
+    /// SP-11: iced draws the empty-selection hint under the preset
+    /// strip even while an entry is selected; only the controls gate
+    /// on the binding.
+    #[gpui_kit::test]
+    fn styling_hint_stays_visible_with_a_selection(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(STYLING_HINT_SELECTOR).is_some(),
+            "the hint is drawn with no selection"
+        );
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(STYLING_HINT_SELECTOR).is_some(),
+            "the hint stays drawn with a bound entry"
+        );
+    }
+
+    /// SP-11: the header Reset applies the default preset (slot 0,
+    /// factory `EntryStyle::default()`). Iced's header reset was a
+    /// visual-only placeholder; the port wires the same control and
+    /// commits it like a preset apply.
+    #[gpui_kit::test]
+    fn styling_reset_applies_the_default_preset(cx: &mut TestAppContext) {
+        let (model, _image, ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model.clone());
+        model.update(cx, |model, cx| {
+            model.set_entry_style(
+                ids[0],
+                EntryStyle {
+                    font_size: 12.0,
+                    bold: false,
+                    ..EntryStyle::default()
+                },
+                cx,
+            );
+        });
+        panel.update(cx, |panel, cx| panel.on_selection_changed(Some(ids[0]), cx));
+        panel.update(cx, |panel, cx| {
+            panel.set_font_size(42.0, cx);
+            panel.toggle_bold(cx);
+        });
+        draw(&mut vcx);
+        let reset = vcx
+            .debug_bounds(STYLING_RESET_SELECTOR)
+            .expect("the header reset is drawn");
+        vcx.simulate_click(reset.center(), Modifiers::default());
+        draw(&mut vcx);
+
+        let expected = panel.update(cx, |panel, _cx| {
+            panel.presets.get(0).unwrap_or_default()
+        });
+        assert_eq!(
+            panel.update(cx, |panel, _cx| panel.working_style().clone()),
+            expected,
+            "reset loads the default preset into the working copy"
+        );
+        assert_eq!(
+            entry_style(cx, &model, ids[0]),
+            expected,
+            "reset commits the default style to the bound entry"
+        );
+    }
+
+    /// SP-11: iced wraps the two-row preset grid in an embedded
+    /// horizontal scrollable, so an overflowing strip keeps a visible
+    /// horizontal scrollbar and scrolls.
+    #[gpui_kit::test]
+    fn preset_strip_keeps_a_horizontal_scrollbar(cx: &mut TestAppContext) {
+        let (model, _image, _ids) = model_with_two_entries(cx);
+        let (panel, mut vcx) = panel_on(cx, model);
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds(PRESETS_SCROLLBAR_SELECTOR).is_some(),
+            "the strip mounts its horizontal scrollbar"
+        );
+        assert!(
+            panel.update(cx, |panel, _cx| panel.preset_scroll_handle.max_offset().x) <= px(0.0),
+            "the factory strip fits its panel"
+        );
+
+        // Force an overflow; keep the shared settings store untouched.
+        let original = panel.update(cx, |panel, _cx| panel.presets.clone());
+        panel.update(cx, |panel, _cx| {
+            for _ in 0..200 {
+                panel.presets.add(EntryStyle::default());
+            }
+        });
+        draw(&mut vcx);
+        assert!(
+            panel.update(cx, |panel, _cx| panel.preset_scroll_handle.max_offset().x) > px(0.0),
+            "the overflowing strip scrolls horizontally"
+        );
+        assert!(
+            vcx.debug_bounds(PRESETS_SCROLLBAR_SELECTOR).is_some(),
+            "the scrollbar overlay stays mounted over the overflowing strip"
+        );
+        panel.update(cx, |panel, _cx| panel.presets = original);
     }
 
     /// Acceptance: edits accumulate in the working copy
