@@ -32,14 +32,13 @@
 //!
 //! Close semantics (single writer: only the session writes
 //! entry text, and only on commit):
-//! - Enter commits: wrapper keydown and the textarea
-//!   PressEnter signal (submit_on_enter) both route here;
-//!   the take() guard makes the second a no-op. Focus
-//!   returns to the panel handle (rows are not focus
-//!   targets; the panel is - see #125).
-//! - Escape cancels: the draft is dropped with the
-//!   session, the model is untouched, focus returns to
-//!   the panel handle.
+//! - Ctrl+Enter commits: the textarea's secondary
+//!   PressEnter routes here. Enter inserts a newline
+//!   (submit_on_enter is off, matching Iced
+//!   ui/src/panel/results.rs:78-97) and Escape commits
+//!   through the wrapper keydown, like Ctrl+Enter.
+//!   Focus returns to the panel handle (rows are not
+//!   focus targets; the panel is - see #125).
 //! - Blur commits: focus leaving the textarea commits
 //!   like Enter (settings-input precedent, legacy parity
 //!   where clicked-away edits were already in the model).
@@ -54,8 +53,8 @@
 //!   before they bubble to the root). Focusing the panel
 //!   root itself (clicked panel chrome) likewise delivers
 //!   no blur callbacks,
-//!   so Enter/Escape at panel level commit/cancel the
-//!   deferred draft instead (see the guard in mod.rs).
+//!   so Enter/Escape at panel level commit the deferred
+//!   draft instead (see the guard in mod.rs).
 //!   Selecting or opening a different entry
 //!   commits the open session first (windowless path: the
 //!   triggering interaction owns focus after that point).
@@ -142,7 +141,14 @@ impl super::ResultsPanel {
             window,
             |this, _state, event, window, cx| {
                 match event {
-                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    // Iced binds Ctrl+Enter, not Enter, to
+                    // submit (ui/src/panel/results.rs:90-96);
+                    // plain Enter inserts a newline.
+                    InputEvent::PressEnter {
+                        secondary: true,
+                        ..
+                    }
+                    | InputEvent::Blur => {
                         this.commit_edit_session(window, cx);
                     }
                     // The editing row is as tall as its draft
@@ -174,11 +180,11 @@ impl super::ResultsPanel {
         cx.notify();
     }
 
-    /// Commit the open session (Enter / PressEnter / blur):
-    /// restore focus to the panel handle, write the draft
-    /// through the ProjectModel once, close the session.
-    /// No-op when no session is open (late signals after
-    /// an Esc/Enter close land here harmlessly).
+    /// Commit the open session (Ctrl+Enter / secondary
+    /// PressEnter / Escape / blur): restore focus to the
+    /// panel handle, write the draft through the ProjectModel
+    /// once, close the session. No-op when no session is open
+    /// (late signals after a close land here harmlessly).
     pub(crate) fn commit_edit_session(
         &mut self,
         window: &mut Window,
@@ -187,8 +193,12 @@ impl super::ResultsPanel {
         self.close_edit_session(Some(window), cx, true);
     }
 
-    /// Cancel the open session (Escape): restore focus to
-    /// the panel handle and drop the draft uncommitted.
+    /// Close the open session without writing it, restoring
+    /// focus to the panel handle. This is a test seam: the
+    /// Iced key contract has no cancel gesture (Escape
+    /// commits); production drops an invalidated session in
+    /// rebuild, where focus restore is not wanted.
+    #[cfg(test)]
     pub(crate) fn cancel_edit_session(
         &mut self,
         window: &mut Window,
@@ -203,13 +213,6 @@ impl super::ResultsPanel {
     /// (or to GPUI focus-lost restore on the panel root).
     pub(crate) fn commit_edit_session_deferred(&mut self, cx: &mut Context<Self>) {
         self.close_edit_session(None, cx, true);
-    }
-
-    /// Windowless cancel for the panel-level Escape path:
-    /// focus is already on the panel (the textarea is not
-    /// focused), so there is nothing to restore.
-    pub(crate) fn cancel_edit_session_deferred(&mut self, cx: &mut Context<Self>) {
-        self.close_edit_session(None, cx, false);
     }
 
     /// The one close path: take the session out first (so
@@ -234,11 +237,15 @@ impl super::ResultsPanel {
         cx.notify();
     }
 
-    /// Editor wrapper keys: Escape cancels, Enter commits.
-    /// All other keys (caret movement, typing) belong to
-    /// the textarea. The wrapper stops propagation for
-    /// every key while editing (see render_edit_row), so
-    /// the panel keyboard contract never sees these.
+    /// Editor wrapper keys: Escape commits, matching the
+    /// Iced binding (ui/src/panel/results.rs:90-96). Enter
+    /// belongs to the textarea and inserts a newline;
+    /// Ctrl+Enter commits through the secondary
+    /// InputEvent::PressEnter subscription. All other keys
+    /// (caret movement, typing) belong to the textarea. The
+    /// wrapper stops propagation for every key while editing
+    /// (see render_edit_row), so the panel keyboard contract
+    /// never sees these.
     pub(crate) fn on_edit_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -246,8 +253,7 @@ impl super::ResultsPanel {
         cx: &mut Context<Self>,
     ) {
         match event.keystroke.key.as_str() {
-            "escape" => self.cancel_edit_session(window, cx),
-            "enter" | "return" => self.commit_edit_session(window, cx),
+            "escape" => self.commit_edit_session(window, cx),
             _ => {}
         }
     }
@@ -475,12 +481,13 @@ mod tests {
     }
 
     /// Acceptance: panel edit opens with the current text
-    /// selected all and focus in the editor; Enter commits
-    /// through the model (forking off the original profile,
-    /// OCR text untouched), closes the session, and focus
-    /// returns to the panel (the row owner).
+    /// selected all and focus in the editor; plain Enter
+    /// inserts a newline (Iced results binding), Ctrl+Enter
+    /// commits through the model (forking off the original
+    /// profile, OCR text untouched), closes the session, and
+    /// focus returns to the panel (the row owner).
     #[gpui_kit::test]
-    fn open_seeds_selection_focus_then_enter_commits_with_fork(
+    fn open_seeds_selection_focus_then_ctrl_enter_commits_with_fork(
         cx: &mut TestAppContext,
     ) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0), ("beta", 20.0)]);
@@ -501,8 +508,24 @@ mod tests {
             Box::leak(panel_edit_selector(ids[0]).into_boxed_str());
         assert!(vcx.debug_bounds(selector).is_some(), "editor row drawn in place");
 
+        // Enter edits: the Iced binding inserts a newline
+        // and keeps the session open.
         set_draft(&mut vcx, &state, "alpha edited");
         vcx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(&mut vcx);
+
+        assert_eq!(editing(cx, &panel), Some(ids[0]), "Enter kept editing");
+        assert_eq!(
+            display_text(cx, &model, ids[0]),
+            "alpha",
+            "Enter did not commit"
+        );
+        let draft = state.update(cx, |state, _cx| state.value().to_string());
+        assert!(draft.contains('\n'), "Enter inserted a newline: {draft:?}");
+
+        set_draft(&mut vcx, &state, "alpha edited");
+        vcx.simulate_keystrokes("ctrl-enter");
         cx.run_until_parked();
         draw(&mut vcx);
 
@@ -520,10 +543,11 @@ mod tests {
         assert_eq!(ocr, "alpha", "OCR source text stays untouched");
     }
 
-    /// Acceptance: Escape cancels - the draft is dropped,
-    /// the model text stands, focus returns to the panel.
+    /// Acceptance: Escape commits, matching the Iced
+    /// binding - the draft lands in the model and focus
+    /// returns to the panel.
     #[gpui_kit::test]
-    fn escape_cancels_without_touching_the_model(cx: &mut TestAppContext) {
+    fn escape_commits_the_draft(cx: &mut TestAppContext) {
         let (model, ids) = model_with_entries(cx, &[("alpha", 0.0)]);
         let (panel, mut vcx) = panel_on(cx, model.clone());
         draw(&mut vcx);
@@ -536,8 +560,8 @@ mod tests {
         cx.run_until_parked();
         draw(&mut vcx);
 
-        assert_eq!(display_text(cx, &model, ids[0]), "alpha");
-        assert_eq!(editing(cx, &panel), None, "session closed on cancel");
+        assert_eq!(display_text(cx, &model, ids[0]), "discard me");
+        assert_eq!(editing(cx, &panel), None, "session closed on commit");
         assert!(panel_focused(&mut vcx, &panel), "focus returns to the panel");
     }
 
