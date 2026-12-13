@@ -36,6 +36,7 @@
 //!   (ADR-0001 D7); see
 //!   docs-internal/decisions/settings-notifications.md.
 
+pub(crate) mod card;
 pub(crate) mod connect;
 pub(crate) mod manage_models;
 pub(crate) mod navigation;
