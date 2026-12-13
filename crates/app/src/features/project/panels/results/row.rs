@@ -607,8 +607,8 @@ mod tests {
     use gpui_kit::component::ActiveTheme as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, IntoElement, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-        div, px,
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, px,
     };
 
     use super::{
@@ -736,7 +736,7 @@ mod tests {
     #[gpui_kit::test]
     fn profile_label_sits_two_px_above_its_box_and_stays_muted(cx: &mut TestAppContext) {
         cx.update(crate::bootstrap::init_app);
-        let data = EntryRowData::edit(EntryId(1), "Default".into(), "short".into());
+        let data = EntryRowData::edit(EntryId(1), "Default".into(), "short");
         let (_probe, mut vcx) = cx.add_window_view(|_, _| RowProbe {
             data,
             selected: true,
