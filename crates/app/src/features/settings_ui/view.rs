@@ -1471,6 +1471,13 @@ mod tests {
     /// size instead of a fixed 208px. The reported 1024x600
     /// window is pinned after a live resize, so the dialog cannot
     /// regress to the old fixed surface outside the opening size.
+    ///
+    /// SH-08 (#329) rides the same opening: the kit Root paints
+    /// the one modal backdrop from the theme's `overlay` role,
+    /// recorded as the accepted deviation (P8 audit section 4).
+    /// Pin the role, the single layer and the full-window
+    /// coverage, title/tab strip included, so the depth cannot
+    /// drift silently.
     #[gpui_kit::test]
     fn root_dialog_takes_legacy_modal_fraction_and_sidebar_scale(
         cx: &mut TestAppContext,
@@ -1532,6 +1539,46 @@ mod tests {
             surface.origin.y,
             viewport.height,
             surface.size.height
+        );
+
+        // SH-08 (#329): the kit Root paints exactly one modal
+        // backdrop from the theme's `overlay` role (the accepted
+        // deviation recorded in the P8 audit), and it spans the
+        // whole window, title/tab strip included. Iced instead
+        // dimmed per overlay at 40/45/55/70% and kept a live title
+        // bar under a visual-only strip; the kit Root owns the
+        // layer and exposes no per-dialog depth.
+        let (scrim_fill, scrim_alpha, scrim_is_dark): (gpui_kit::Background, f32, bool) =
+            vcx.update(|_window, cx| {
+                let theme = gpui_kit::component::Theme::global(cx);
+                (theme.overlay.into(), theme.overlay.a, theme.is_dark())
+            });
+        let recorded_alpha = if scrim_is_dark { 0.20 } else { 0.05 };
+        assert!(
+            (scrim_alpha - recorded_alpha).abs() <= 0.005,
+            "the recorded scrim depth is the kit overlay role: {scrim_alpha} vs {recorded_alpha}"
+        );
+        let scrims = vcx.update(|window, _cx| {
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == scrim_fill)
+                .map(|quad| quad.bounds)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            scrims.len(),
+            1,
+            "only the Root's modal backdrop paints the overlay role: {scrims:?}"
+        );
+        let expected_scrim = gpui_kit::Bounds {
+            origin: point(px(0.), px(0.)),
+            size: viewport,
+        }
+        .scale(vcx.update(|window, _cx| window.scale_factor()));
+        assert_eq!(
+            scrims[0], expected_scrim,
+            "the scrim covers the whole window, title/tab strip included"
         );
 
         // The sidebar is 170px at the 12pt design base and doubles
