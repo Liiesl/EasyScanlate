@@ -1061,7 +1061,13 @@ impl Render for ViewerPanel {
         // The handler reports the intent to the
         // editor and restores viewer focus, so the
         // buttons never keep focus permanently.
+        // A manual mode owns the canvas (legacy handle_enter
+        // clears the entry selection): no Rename/Delete
+        // toolbar over the marquee (VW-09). The element also
+        // stops publishing the bounds, so this gate only
+        // closes the one-frame lag.
         if !is_empty
+            && self.manual_mode == ManualToolMode::None
             && let Some(entry_id) = self.selected_snapshot
             && let Some(entry_bounds) = self.viewer_state.read(cx).selected_entry_bounds()
             && let Some(viewport) = self.viewer_state.read(cx).viewport_bounds()
