@@ -81,6 +81,7 @@
 //! (#302); the controls read and commit the persisted
 //! strings through the entity's parsers.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::Sizable as _;
@@ -88,14 +89,15 @@ use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use easyscanlate_settings::{OcrLanguage, Settings};
 
 use crate::settings_state::SettingsState;
 
+use super::super::card::{card, plain_separator};
 use super::super::navigation::SettingsTab;
 use super::super::registry::{
     ControlKind, FieldDescriptor, FieldValidation, any_field_matches,
@@ -765,15 +767,32 @@ impl Render for OcrTab {
                     .child(div().text_size(TEXT_LABEL).text_color(muted).child(TAB_SUBTITLE)),
             );
         }
+        // Visual parity ST-07: the legacy OCR fields live in one
+        // "OCR Engine" card with an accent ScanSearch icon and
+        // item_separator rules between the rows.
+        let mut rows: Vec<AnyElement> = Vec::new();
         if self.search_matches("ocr_language") {
-            body = body.child(self.render_language_row(cx));
+            rows.push(self.render_language_row(cx).into_any_element());
         }
         for field in NumberField::ALL {
             if self.search_matches(field.descriptor_id()) {
-                body = body.child(self.render_number_row(field, cx));
+                rows.push(self.render_number_row(field, cx).into_any_element());
             }
         }
-        body
+        let mut engine_card = card(
+            "ocr-engine-card",
+            IconName::ScanSearch,
+            "OCR Engine",
+            TAB_SUBTITLE,
+            cx,
+        );
+        for (ix, row) in rows.into_iter().enumerate() {
+            if ix > 0 {
+                engine_card = engine_card.child(plain_separator());
+            }
+            engine_card = engine_card.child(row);
+        }
+        body.child(engine_card)
     }
 }
 
