@@ -1946,7 +1946,7 @@ mod tests {
     };
     use gpui_kit::component::input::InputEvent;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use crate::features::project::io::translation_io::read_import_from_disk;
     use crate::features::project::model::ProjectModel;
