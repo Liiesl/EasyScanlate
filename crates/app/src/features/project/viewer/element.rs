@@ -937,8 +937,10 @@ impl Element for ViewerElement {
                     // Selected-entry outline (VW-06): the text
                     // layer strokes the background path under the
                     // glyphs, the legacy draw_entries order.
-                    let selection =
-                        (placement.entry_id == self.selected_entry).then_some(accent);
+                    let selection = self
+                        .selected_entry
+                        .is_some_and(|selected| selected == placement.entry_id)
+                        .then_some(accent);
                     text::paint_placement(window, placement, mask, selection);
                 }
             }
