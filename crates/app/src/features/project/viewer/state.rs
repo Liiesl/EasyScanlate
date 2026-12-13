@@ -211,7 +211,9 @@ impl ViewerState {
     /// Jump to the content start (P8 visual VW-05, legacy overlay
     /// GoTop: target offset 0). Returns whether the offset moved.
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) -> bool {
-        self.set_scroll_offset_y(px(0.0), cx)
+        let before = self.scroll_offset_y;
+        self.set_scroll_offset_y(px(0.0), cx);
+        self.scroll_offset_y != before
     }
 
     /// Jump to the content end (P8 visual VW-05, legacy overlay
@@ -219,7 +221,9 @@ impl ViewerState {
     /// clamped when the content fits). Returns whether it moved.
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) -> bool {
         let max = scroll::max_offset(self.content_height, self.viewport_height());
-        self.set_scroll_offset_y(max, cx)
+        let before = self.scroll_offset_y;
+        self.set_scroll_offset_y(max, cx);
+        self.scroll_offset_y != before
     }
 
     /// Current normalised centre anchor: computed from the

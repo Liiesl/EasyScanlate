@@ -33,9 +33,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_kit::component::h_flex;
 use gpui_kit::{
     Anchor, App, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Rems, Styled as _, Window, div, h_flex, px,
+    ParentElement as _, Pixels, RenderOnce, Rems, Styled as _, Window, div, px,
 };
 
 use super::super::commands::EditorViewMode;
@@ -126,6 +127,7 @@ impl QuickAction {
 /// The bottom-left column: Up, Save (menu trigger), Down. The
 /// caller positions the column over the current pane and gates
 /// it with [visible_for].
+#[derive(IntoElement)]
 pub struct QuickActions {
     on_go_top: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     on_go_bottom: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
